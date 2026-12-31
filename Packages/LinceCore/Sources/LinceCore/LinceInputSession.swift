@@ -42,6 +42,12 @@ public final class LinceInputSession: @unchecked Sendable {
         self.correctionPrior = try? PinyinCorrectionPrior.load(from: backend.store.correctionPriorURL)
     }
 
+    public var currentPresentation: RimePresentation {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastPresentation
+    }
+
     public func reloadPriorIfNeeded() {
         stateLock.lock()
         let needsLoad = (correctionPrior == nil)
@@ -168,7 +174,8 @@ public final class LinceInputSession: @unchecked Sendable {
             prior: prior
         )
         guard !variants.isEmpty else { return nil }
-        let payload = PinyinCorrection.encodePayload(variants)
+        let payload = PinyinCorrection.encodePayload(variants, schema: currentPres.snapshot.schema, raw: raw.text)
+        guard !payload.isEmpty else { return nil }
         let correctedSnap = backend.buildCorrection(variantsPayload: payload)
         guard correctedSnap.generation == expectedGeneration, correctedSnap.isReady else {
             return nil
@@ -362,8 +369,10 @@ public final class LinceInputSession: @unchecked Sendable {
                 prior: prior
             )
             if !variants.isEmpty {
-                let payload = PinyinCorrection.encodePayload(variants)
-                snap = backend.buildCorrection(variantsPayload: payload)
+                let payload = PinyinCorrection.encodePayload(variants, schema: snap.schema, raw: raw.text)
+                if !payload.isEmpty {
+                    snap = backend.buildCorrection(variantsPayload: payload)
+                }
             }
         }
 

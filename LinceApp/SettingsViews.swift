@@ -678,7 +678,7 @@ struct AboutView: View {
     }
 
     private var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3"
     }
 
     var body: some View {

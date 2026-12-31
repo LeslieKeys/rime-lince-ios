@@ -102,6 +102,17 @@ private final class RimeExecutorThread: @unchecked Sendable {
         return value
     }
 
+    func async(_ block: @escaping () -> Void) {
+        condition.lock()
+        if isStopped {
+            condition.unlock()
+            return
+        }
+        pending.append(block)
+        condition.signal()
+        condition.unlock()
+    }
+
     func shutdown() {
         condition.lock()
         isStopped = true
@@ -129,6 +140,12 @@ public final class DirectRimeBackend: @unchecked Sendable {
     deinit {
         stop()
         executor.shutdown()
+    }
+
+    /// Executes `block` asynchronously in strict FIFO order on the dedicated `rime-main`
+    /// thread without blocking the caller (e.g. `@MainActor` during rapid key bursts).
+    public func enqueueAsync(_ block: @escaping () -> Void) {
+        executor.async(block)
     }
 
     // MARK: - Lifecycle

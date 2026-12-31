@@ -64,10 +64,59 @@ public enum PinyinCorrection {
         return dx * dx + dy * dy * 1.5
     }
 
-    public static func encodePayload(_ variants: [Variant]) -> String {
-        variants.map { variant in
-            String(format: "%@\t%.4f", variant.input, variant.editCost)
-        }.joined(separator: "\n")
+    public static let relaxedHeader = "#relax-unsegmentable"
+    public static let relaxedMinLength = 8
+    public static let baseProbeCap = 2.0
+    public static let relaxedProbeCap = 4.5
+    public static let extraOver2Limit = 16
+
+    public static func encodePayload(_ variants: [Variant], schema: String = "lince", raw: String = "") -> String {
+        guard !variants.isEmpty else { return "" }
+        if schema != "lince" {
+            return variants.map { String(format: "%@\t%.4f", $0.input, $0.editCost) }.joined(separator: "\n")
+        }
+        let relaxed = !raw.isEmpty && raw.count >= relaxedMinLength && !isFullySegmentable(raw)
+        let filtered: [Variant]
+        if !relaxed {
+            filtered = Array(variants.filter { $0.editCost <= baseProbeCap }.prefix(maxFullPinyinVariants))
+        } else {
+            let expensive = variants.enumerated()
+                .filter { $0.element.editCost > baseProbeCap && $0.element.editCost <= relaxedProbeCap }
+                .sorted { ($0.element.editCost, $0.offset) < ($1.element.editCost, $1.offset) }
+                .prefix(extraOver2Limit)
+                .map(\.offset)
+            let selectedSet = Set(expensive)
+            filtered = variants.enumerated()
+                .filter { $0.element.editCost <= baseProbeCap || selectedSet.contains($0.offset) }
+                .map(\.element)
+        }
+        guard !filtered.isEmpty else { return "" }
+        let body = filtered.map { String(format: "%@\t%.4f", $0.input, $0.editCost) }.joined(separator: "\n")
+        return relaxed ? "\(relaxedHeader)\n\(body)" : body
+    }
+
+    public static func isFullySegmentable(_ raw: String) -> Bool {
+        let parts = raw.split(separator: "'", omittingEmptySubsequences: false)
+        guard !parts.isEmpty else { return false }
+        for part in parts {
+            let s = String(part)
+            guard !s.isEmpty else { return false }
+            let chars = Array(s)
+            let n = chars.count
+            var dp = Array(repeating: false, count: n + 1)
+            dp[0] = true
+            for i in 0..<n where dp[i] {
+                let maxLen = min(6, n - i)
+                for len in 1...maxLen {
+                    let sub = String(chars[i..<(i + len)])
+                    if syllables.contains(sub) {
+                        dp[i + len] = true
+                    }
+                }
+            }
+            if !dp[n] { return false }
+        }
+        return true
     }
 
     public static func rankedVariants(

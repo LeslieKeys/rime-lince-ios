@@ -47,7 +47,7 @@ struct KeyboardRootView: View {
                 Color.clear.frame(height: 4)
 
                 CandidateOrQuickPunctBarView(viewModel: viewModel, palette: palette)
-                    .frame(height: 42)
+                    .frame(height: 46)
 
                 ZStack {
                     switch viewModel.panelMode {
@@ -61,11 +61,17 @@ struct KeyboardRootView: View {
 
                     if viewModel.isExpandedCandidates {
                         ExpandedCandidateDrawer(viewModel: viewModel, palette: palette)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .transition(
+                                .asymmetric(
+                                    insertion: .move(edge: .top).combined(with: .opacity),
+                                    removal: .move(edge: .top).combined(with: .opacity)
+                                )
+                            )
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 212)
+                .clipped()
             }
             .frame(maxWidth: .infinity)
             .frame(height: KeyboardViewController.totalKeyboardHeight, alignment: .bottom)
@@ -80,11 +86,11 @@ struct KeyboardRootView: View {
             }
         }
         .clipShape(roundedContainerShape)
-        .animation(.easeOut(duration: 0.16), value: viewModel.isExpandedCandidates)
+        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: viewModel.isExpandedCandidates)
     }
 }
 
-// MARK: - Compact Candidate / Preedit / Quick Punctuation Bar (42pt)
+// MARK: - Apple-Style Single-Row Candidate Bar (46pt; Preedit rendered inline via setMarkedText)
 
 private struct CandidateOrQuickPunctBarView: View {
     @ObservedObject var viewModel: KeyboardViewModel
@@ -95,131 +101,90 @@ private struct CandidateOrQuickPunctBarView: View {
     var body: some View {
         let pres = viewModel.presentation
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if pres.snapshot.isComposing {
-                    HStack(spacing: 6) {
-                        Text(styledPreedit(text: pres.preeditText, correctedRanges: pres.correctedRanges))
-                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(palette.hintText)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                        Spacer()
-                    }
-                    .padding(.leading, 16)
-                    .padding(.trailing, 4)
-                    .frame(height: 14)
-                }
-
-                if !pres.candidates.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(pres.candidates.enumerated()), id: \.element.id) { idx, item in
-                                if idx > 0 {
-                                    Rectangle()
-                                        .fill(palette.keyText.opacity(0.12))
-                                        .frame(width: 0.5, height: 16)
-                                }
-                                Button {
-                                    viewModel.selectCandidate(at: idx)
-                                } label: {
-                                    Text(item.text)
-                                        .font(.system(size: pres.snapshot.isComposing ? 17 : 18, weight: item.isHighlighted ? .semibold : .regular))
-                                        .foregroundStyle(item.isHighlighted ? palette.accent : palette.keyText)
-                                        .overlay(alignment: .bottom) {
-                                            if item.isCorrection {
-                                                DashedUnderline()
-                                                    .stroke(
-                                                        item.isHighlighted ? palette.accent : palette.keyText,
-                                                        style: StrokeStyle(lineWidth: 1.3, dash: [3, 2])
-                                                    )
-                                                    .frame(height: 1.5)
-                                                    .offset(y: 2)
-                                            }
-                                        }
-                                        .padding(.vertical, 2)
-                                        .padding(.horizontal, 8)
-                                        .background(
-                                            item.isHighlighted
-                                                ? palette.accent.opacity(0.13)
-                                                : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(LinceKeyPressStyle())
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                    }
-                    .linceDisableScrollEdgeEffect()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    HStack(spacing: 0) {
-                        ForEach(quickPuncts, id: \.self) { sym in
-                            Button {
-                                viewModel.tapSymbol(sym)
-                            } label: {
-                                Text(sym)
-                                    .font(.system(size: 17))
-                                    .foregroundStyle(palette.keyText.opacity(0.85))
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
-                            .buttonStyle(LinceKeyPressStyle())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
             if !pres.candidates.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(pres.candidates.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                viewModel.selectCandidate(at: idx)
+                            } label: {
+                                Text(item.text)
+                                    .font(.system(size: 20, weight: item.isHighlighted ? .medium : .regular))
+                                    .foregroundStyle(palette.keyText)
+                                    .overlay(alignment: .bottom) {
+                                        if item.isCorrection {
+                                            DashedUnderline()
+                                                .stroke(
+                                                    item.isHighlighted ? palette.accent : palette.keyText.opacity(0.7),
+                                                    style: StrokeStyle(lineWidth: 1.3, dash: [3, 2])
+                                                )
+                                                .frame(height: 1.5)
+                                                .offset(y: 2)
+                                        }
+                                    }
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, item.isHighlighted ? 12 : 6)
+                                    .background(
+                                        item.isHighlighted
+                                            ? palette.keyText.opacity(0.14)
+                                            : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 8)
+                }
+                .linceDisableScrollEdgeEffect()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
                 Rectangle()
-                    .fill(palette.keyText.opacity(0.12))
-                    .frame(width: 0.5, height: 22)
+                    .fill(palette.keyText.opacity(0.14))
+                    .frame(width: 0.5, height: 24)
 
                 if pres.isPredicting {
-                    Button {
-                        viewModel.dismissPrediction()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(palette.hintText)
-                            .frame(width: 48)
-                            .frame(maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(LinceKeyPressStyle())
+                    CandidateBarActionButton(
+                        iconName: "xmark",
+                        fontSize: 17,
+                        rotated: false,
+                        tintColor: palette.hintText,
+                        onTap: { viewModel.dismissPrediction() }
+                    )
+                    .frame(width: 54)
+                    .frame(maxHeight: .infinity)
                 } else {
-                    Button {
-                        viewModel.toggleExpandedCandidates()
-                    } label: {
-                        Image(systemName: viewModel.isExpandedCandidates ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(palette.keyText)
-                            .frame(width: 48)
-                            .frame(maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(LinceKeyPressStyle())
+                    CandidateBarActionButton(
+                        iconName: "chevron.down",
+                        fontSize: 20,
+                        rotated: viewModel.isExpandedCandidates,
+                        tintColor: palette.keyText,
+                        onTap: { viewModel.toggleExpandedCandidates() }
+                    )
+                    .frame(width: 54)
+                    .frame(maxHeight: .infinity)
                 }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(quickPuncts, id: \.self) { sym in
+                        Button {
+                            viewModel.tapSymbol(sym)
+                        } label: {
+                            Text(sym)
+                                .font(.system(size: 19))
+                                .foregroundStyle(palette.keyText.opacity(0.88))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.candidateBarBackground)
-    }
-
-    private func styledPreedit(text: String, correctedRanges: [NSRange]) -> AttributedString {
-        var attr = AttributedString(text)
-        let nsText = text as NSString
-        for nsRange in correctedRanges {
-            guard nsRange.location >= 0,
-                  nsRange.location + nsRange.length <= nsText.length,
-                  let swiftRange = Range(nsRange, in: text),
-                  let attrRange = Range(swiftRange, in: attr) else { continue }
-            attr[attrRange].inlinePresentationIntent = .emphasized
-            attr[attrRange].foregroundColor = palette.accent
-        }
-        return attr
     }
 }
 
@@ -229,6 +194,120 @@ private struct DashedUnderline: Shape {
         p.move(to: CGPoint(x: rect.minX, y: rect.midY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         return p
+    }
+}
+
+/// Native UIKit touch-down button for the candidate bar's expand/collapse chevron and dismiss icon.
+/// Avoids SwiftUI Button touch-up cancellation and ScrollView gesture theft so opening AND closing
+/// the candidate drawer always register reliably on the first tap.
+private final class CandidateBarActionUIView: UIView {
+    var onTap: (() -> Void)?
+    private let iconView = UIImageView()
+    private let highlightBg = UIView()
+    private var lastIconName: String?
+    private var lastFontSize: CGFloat = 0
+    private var isRotated = false
+    private var lastTapTime: CFTimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        isExclusiveTouch = true
+
+        highlightBg.isUserInteractionEnabled = false
+        highlightBg.layer.cornerRadius = 10
+        highlightBg.layer.cornerCurve = .continuous
+        highlightBg.backgroundColor = UIColor.label.withAlphaComponent(0.12)
+        highlightBg.alpha = 0
+        addSubview(highlightBg)
+
+        iconView.contentMode = .center
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // Expand hit area outward by 6pt on left/top/bottom and 8pt on right screen edge
+        bounds.inset(by: UIEdgeInsets(top: -6, left: -6, bottom: -6, right: -8)).contains(point)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        highlightBg.frame = bounds.insetBy(dx: 6, dy: 5)
+        iconView.bounds = bounds
+        iconView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+
+    func configure(iconName: String, fontSize: CGFloat, rotated: Bool, tintColor: UIColor) {
+        if lastIconName != iconName || lastFontSize != fontSize {
+            let cfg = UIImage.SymbolConfiguration(pointSize: fontSize, weight: .semibold)
+            iconView.image = UIImage(systemName: iconName, withConfiguration: cfg)
+            lastIconName = iconName
+            lastFontSize = fontSize
+        }
+        iconView.tintColor = tintColor
+        if isRotated != rotated {
+            isRotated = rotated
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.iconView.transform = rotated ? CGAffineTransform(rotationAngle: .pi) : .identity
+            }
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let now = CACurrentMediaTime()
+        guard now - lastTapTime > 0.12 else { return }
+        lastTapTime = now
+        highlightBg.layer.removeAllAnimations()
+        highlightBg.alpha = 1.0
+        onTap?()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.highlightBg.alpha = 0
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.highlightBg.alpha = 0
+        }
+    }
+}
+
+private struct CandidateBarActionButton: UIViewRepresentable {
+    let iconName: String
+    let fontSize: CGFloat
+    let rotated: Bool
+    let tintColor: Color
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> CandidateBarActionUIView {
+        let view = CandidateBarActionUIView()
+        updateUIView(view, context: context)
+        return view
+    }
+
+    func updateUIView(_ uiView: CandidateBarActionUIView, context: Context) {
+        uiView.onTap = onTap
+        uiView.configure(
+            iconName: iconName,
+            fontSize: fontSize,
+            rotated: rotated,
+            tintColor: UIColor(tintColor)
+        )
     }
 }
 
@@ -280,21 +359,6 @@ private struct ExpandedCandidateDrawer: View {
                     .frame(width: 0.5)
 
                 VStack(spacing: 0) {
-                    Button {
-                        viewModel.toggleExpandedCandidates()
-                    } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(palette.keyText)
-                            .frame(width: 52, height: 56)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(LinceKeyPressStyle())
-
-                    Rectangle()
-                        .fill(palette.keyText.opacity(0.10))
-                        .frame(width: 34, height: 0.5)
-
                     Spacer()
 
                     Rectangle()
@@ -307,7 +371,7 @@ private struct ExpandedCandidateDrawer: View {
                         Image(systemName: "delete.left")
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(palette.keyText)
-                            .frame(width: 52, height: 56)
+                            .frame(width: 52, height: 60)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(LinceKeyPressStyle())
@@ -340,6 +404,9 @@ private final class MultiTouchKeyUIView: UIView {
     private let iconView = UIImageView()
 
     private var capInsets = UIEdgeInsets(top: 3.5, left: 2.5, bottom: 3.5, right: 2.5)
+    private var lastTitle: String?
+    private var lastIconName: String?
+    private var lastFontSize: CGFloat = 0
     private var activeTouches = Set<UITouch>()
     private var repeatDelayItem: DispatchWorkItem?
     private var repeatTimer: Timer?
@@ -439,14 +506,24 @@ private final class MultiTouchKeyUIView: UIView {
         }
 
         if let iconName {
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: fontSize, weight: Self.symbolWeight(fontWeight))
-            iconView.image = UIImage(systemName: iconName, withConfiguration: symbolConfig)
+            if lastIconName != iconName || lastFontSize != fontSize {
+                let symbolConfig = UIImage.SymbolConfiguration(pointSize: fontSize, weight: Self.symbolWeight(fontWeight))
+                iconView.image = UIImage(systemName: iconName, withConfiguration: symbolConfig)
+                lastIconName = iconName
+                lastFontSize = fontSize
+                lastTitle = nil
+            }
             iconView.tintColor = foregroundColor
             iconView.isHidden = false
             titleLabel.isHidden = true
         } else if let title {
-            titleLabel.text = title
-            titleLabel.font = .systemFont(ofSize: fontSize, weight: fontWeight)
+            if lastTitle != title || lastFontSize != fontSize {
+                titleLabel.text = title
+                titleLabel.font = .systemFont(ofSize: fontSize, weight: fontWeight)
+                lastTitle = title
+                lastFontSize = fontSize
+                lastIconName = nil
+            }
             titleLabel.textColor = foregroundColor
             titleLabel.isHidden = false
             iconView.isHidden = true
@@ -495,11 +572,10 @@ private final class MultiTouchKeyUIView: UIView {
 
     private func setPressed(_ pressed: Bool) {
         if pressed {
-            capView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-            capView.alpha = 0.78
+            capView.layer.removeAllAnimations()
+            capView.alpha = 0.72
         } else {
-            UIView.animate(withDuration: 0.06, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.capView.transform = .identity
+            UIView.animate(withDuration: 0.045, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
                 self.capView.alpha = 1.0
             }
         }
@@ -566,100 +642,513 @@ private struct InstantTouchKey: UIViewRepresentable {
     }
 }
 
-// MARK: - 26-Key QWERTY Layout
+// MARK: - Unified Uniform-Size QWERTY Canvas with Algorithmic Anti-Mistouch
+//
+// Renders all 26 letter keys at the EXACT same visual width and height across Rows 1–3,
+// plus symmetric Shift and Delete keys, inside a single UIKit multi-touch view.
+//
+// Anti-mistouch & accuracy algorithm:
+// 1. Palm / wide-contact rejection (`majorRadius > 32`).
+// 2. Micro-bounce debounce (rejects accidental bounce on the same key within 32ms).
+// 3. Weighted Voronoi nearest-key resolution: touches in gaps or side margins (e.g. left of `a`
+//    or right of `l`) resolve to the nearest key using thumb-ellipse vertical bias (1.18x) and
+//    subtle pinyin next-letter gravity (12% distance bonus for valid pinyin continuations).
+// 4. Zero SwiftUI diffing of the 26 keys when candidates update during rapid typing.
 
-private struct LettersKeyboardView: View {
-    @ObservedObject var viewModel: KeyboardViewModel
-    let palette: KeyboardThemePalette
+private final class QWERTYTouchCanvasView: UIView {
+    enum KeyKind: Equatable {
+        case letter(String)
+        case shift
+        case delete
+    }
+
+    private final class KeyNode {
+        let kind: KeyKind
+        let capView = UIView()
+        let highlightView = UIView()
+        let stackView = UIStackView()
+        let hintLabel = UILabel()
+        let titleLabel = UILabel()
+        let iconView = UIImageView()
+        var frame: CGRect = .zero
+
+        init(kind: KeyKind) {
+            self.kind = kind
+            capView.isUserInteractionEnabled = false
+            capView.layer.cornerRadius = 10
+            capView.layer.cornerCurve = .continuous
+            capView.layer.shadowOffset = CGSize(width: 0, height: 1)
+            capView.layer.shadowRadius = 0
+            capView.layer.shadowOpacity = 1
+
+            highlightView.isUserInteractionEnabled = false
+            highlightView.layer.cornerRadius = 10
+            highlightView.layer.cornerCurve = .continuous
+            highlightView.backgroundColor = UIColor.white.withAlphaComponent(0.26)
+            highlightView.alpha = 0
+            capView.addSubview(highlightView)
+
+            stackView.axis = .vertical
+            stackView.alignment = .center
+            stackView.distribution = .fill
+            stackView.spacing = 0
+            stackView.isUserInteractionEnabled = false
+            capView.addSubview(stackView)
+
+            hintLabel.textAlignment = .center
+            hintLabel.font = .systemFont(ofSize: 8.5, weight: .regular)
+            hintLabel.adjustsFontSizeToFitWidth = true
+            hintLabel.minimumScaleFactor = 0.6
+            hintLabel.setContentHuggingPriority(.required, for: .vertical)
+            hintLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+            hintLabel.isHidden = true
+            stackView.addArrangedSubview(hintLabel)
+
+            titleLabel.textAlignment = .center
+            titleLabel.adjustsFontSizeToFitWidth = true
+            titleLabel.minimumScaleFactor = 0.7
+            titleLabel.isHidden = true
+            stackView.addArrangedSubview(titleLabel)
+
+            iconView.contentMode = .center
+            iconView.isHidden = true
+            stackView.addArrangedSubview(iconView)
+        }
+    }
+
+    var onLetter: ((String) -> Void)?
+    var onShift: (() -> Void)?
+    var onDelete: (() -> Void)?
 
     private let row1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
     private let row2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
     private let row3 = ["z", "x", "c", "v", "b", "n", "m"]
 
+    private var nodes: [KeyNode] = []
+    private var touchToNodeIndex: [ObjectIdentifier: Int] = [:]
+    private var pressedCounts: [Int: Int] = [:]
+    private var deleteDelayItem: DispatchWorkItem?
+    private var deleteRepeatTimer: Timer?
+    private var lastFiredKeyIndex: Int = -1
+    private var lastFiredTime: CFTimeInterval = 0
+
+    // Cached visual state to avoid redundant UIKit work on every SwiftUI candidate update
+    private var lastIsUpper: Bool?
+    private var lastShiftState: ShiftState?
+    private var lastShowHints: Bool?
+    private var lastSchemaId: String?
+    private var lastThemeKey: String?
+    private var isAsciiMode: Bool = false
+    private var preeditTail: String = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = false
+
+        for k in row1 { nodes.append(KeyNode(kind: .letter(k))) }
+        for k in row2 { nodes.append(KeyNode(kind: .letter(k))) }
+        nodes.append(KeyNode(kind: .shift))
+        for k in row3 { nodes.append(KeyNode(kind: .letter(k))) }
+        nodes.append(KeyNode(kind: .delete))
+
+        for node in nodes {
+            addSubview(node.capView)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        cancelDeleteRepeat()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+
+        let outerH: CGFloat = 4
+        let gapH: CGFloat = 5
+        let gapV: CGFloat = 7
+        let topPad: CGFloat = 6
+        let botPad: CGFloat = 3.5
+
+        let rowH = max(24, (bounds.height - topPad - botPad - gapV * 2) / 3)
+        // Exact uniform width for all 26 letter keys across Rows 1, 2, and 3
+        let letterW = max(20, (bounds.width - outerH * 2 - gapH * 9) / 10)
+
+        var idx = 0
+
+        // Row 1 (10 uniform keys)
+        let y1 = topPad
+        for col in 0..<10 {
+            let x = outerH + CGFloat(col) * (letterW + gapH)
+            setNodeFrame(idx, CGRect(x: x, y: y1, width: letterW, height: rowH))
+            idx += 1
+        }
+
+        // Row 2 (9 uniform keys, perfectly centered — exact same width as Row 1)
+        let y2 = y1 + rowH + gapV
+        let row2Width = 9 * letterW + 8 * gapH
+        let row2StartX = (bounds.width - row2Width) / 2
+        for col in 0..<9 {
+            let x = row2StartX + CGFloat(col) * (letterW + gapH)
+            setNodeFrame(idx, CGRect(x: x, y: y2, width: letterW, height: rowH))
+            idx += 1
+        }
+
+        // Row 3 (Shift + 7 uniform letter keys + Delete — exact same letter width as Rows 1 & 2)
+        let y3 = y2 + rowH + gapV
+        let row3LettersWidth = 7 * letterW + 6 * gapH
+        let row3LettersStartX = (bounds.width - row3LettersWidth) / 2
+        let row3LettersEndX = row3LettersStartX + row3LettersWidth
+        let sideActionGap: CGFloat = gapH + 3
+
+        let shiftW = max(32, row3LettersStartX - outerH - sideActionGap)
+        setNodeFrame(idx, CGRect(x: outerH, y: y3, width: shiftW, height: rowH))
+        idx += 1
+
+        for col in 0..<7 {
+            let x = row3LettersStartX + CGFloat(col) * (letterW + gapH)
+            setNodeFrame(idx, CGRect(x: x, y: y3, width: letterW, height: rowH))
+            idx += 1
+        }
+
+        let deleteX = row3LettersEndX + sideActionGap
+        let deleteW = max(32, bounds.width - outerH - deleteX)
+        setNodeFrame(idx, CGRect(x: deleteX, y: y3, width: deleteW, height: rowH))
+    }
+
+    private func setNodeFrame(_ idx: Int, _ rect: CGRect) {
+        let node = nodes[idx]
+        node.frame = rect
+        node.capView.frame = rect
+        node.highlightView.frame = node.capView.bounds
+        node.stackView.frame = node.capView.bounds.insetBy(dx: 2, dy: 1)
+    }
+
+    func updateState(
+        shiftState: ShiftState,
+        isAsciiMode: Bool,
+        showHints: Bool,
+        schemaId: String,
+        preeditTail: String,
+        themeKey: String,
+        keyBg: UIColor,
+        specialBg: UIColor,
+        accentBg: UIColor,
+        keyText: UIColor,
+        accentText: UIColor,
+        hintText: UIColor,
+        shadowColor: UIColor
+    ) {
+        self.isAsciiMode = isAsciiMode
+        self.preeditTail = preeditTail
+
+        let isUpper = shiftState != .off
+        if lastIsUpper == isUpper &&
+           lastShiftState == shiftState &&
+           lastShowHints == showHints &&
+           lastSchemaId == schemaId &&
+           lastThemeKey == themeKey {
+            return
+        }
+        lastIsUpper = isUpper
+        lastShiftState = shiftState
+        lastShowHints = showHints
+        lastSchemaId = schemaId
+        lastThemeKey = themeKey
+
+        let shiftIcon: String = {
+            switch shiftState {
+            case .off: return "shift"
+            case .shifted: return "shift.fill"
+            case .capsLock: return "capslock.fill"
+            }
+        }()
+
+        for node in nodes {
+            node.capView.layer.shadowColor = shadowColor.cgColor
+            switch node.kind {
+            case .letter(let lower):
+                node.capView.backgroundColor = keyBg
+                let hint = showHints ? DoublePinyinHints.hint(for: lower, schema: schemaId) : nil
+                if let hint, !hint.isEmpty {
+                    node.hintLabel.text = hint
+                    node.hintLabel.textColor = hintText
+                    node.hintLabel.isHidden = false
+                } else {
+                    node.hintLabel.isHidden = true
+                }
+                node.titleLabel.text = isUpper ? lower.uppercased() : lower
+                node.titleLabel.font = .systemFont(ofSize: hint == nil ? 22 : 18, weight: .regular)
+                node.titleLabel.textColor = keyText
+                node.titleLabel.isHidden = false
+                node.iconView.isHidden = true
+
+            case .shift:
+                let active = shiftState != .off
+                node.capView.backgroundColor = active ? accentBg : specialBg
+                let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+                node.iconView.image = UIImage(systemName: shiftIcon, withConfiguration: cfg)
+                node.iconView.tintColor = active ? accentText : keyText
+                node.iconView.isHidden = false
+                node.titleLabel.isHidden = true
+                node.hintLabel.isHidden = true
+
+            case .delete:
+                node.capView.backgroundColor = specialBg
+                let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+                node.iconView.image = UIImage(systemName: "delete.left", withConfiguration: cfg)
+                node.iconView.tintColor = keyText
+                node.iconView.isHidden = false
+                node.titleLabel.isHidden = true
+                node.hintLabel.isHidden = true
+            }
+        }
+    }
+
+    // MARK: - Algorithmic Anti-Mistouch & Nearest-Key Touch Resolution
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let now = CACurrentMediaTime()
+        for touch in touches {
+            // 1. Palm / accidental wide-contact rejection
+            if touch.majorRadius > 32 { continue }
+
+            let pt = touch.location(in: self)
+            guard let idx = resolveKeyIndex(at: pt) else { continue }
+
+            // 2. Micro-bounce debounce (rejects accidental bounce on the same key < 32ms)
+            if idx == lastFiredKeyIndex && (now - lastFiredTime) < 0.032 {
+                continue
+            }
+            lastFiredKeyIndex = idx
+            lastFiredTime = now
+
+            let touchId = ObjectIdentifier(touch)
+            touchToNodeIndex[touchId] = idx
+            let prevCount = pressedCounts[idx, default: 0]
+            pressedCounts[idx] = prevCount + 1
+            if prevCount == 0 {
+                setNodePressed(idx, pressed: true)
+            }
+
+            switch nodes[idx].kind {
+            case .letter(let lower):
+                onLetter?(lower)
+            case .shift:
+                onShift?()
+            case .delete:
+                onDelete?()
+                if prevCount == 0 {
+                    scheduleDeleteRepeat()
+                }
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        releaseTouches(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        releaseTouches(touches)
+    }
+
+    private func releaseTouches(_ touches: Set<UITouch>) {
+        for touch in touches {
+            let touchId = ObjectIdentifier(touch)
+            guard let idx = touchToNodeIndex.removeValue(forKey: touchId) else { continue }
+            let nextCount = max(0, pressedCounts[idx, default: 1] - 1)
+            if nextCount == 0 {
+                pressedCounts.removeValue(forKey: idx)
+                setNodePressed(idx, pressed: false)
+                if case .delete = nodes[idx].kind {
+                    cancelDeleteRepeat()
+                }
+            } else {
+                pressedCounts[idx] = nextCount
+            }
+        }
+    }
+
+    private func resolveKeyIndex(at point: CGPoint) -> Int? {
+        // Fast path: direct hit inside keycap core (inner 76%) has zero ambiguity
+        for (idx, node) in nodes.enumerated() {
+            let insetX = node.frame.width * 0.12
+            let insetY = node.frame.height * 0.12
+            if node.frame.insetBy(dx: insetX, dy: insetY).contains(point) {
+                return idx
+            }
+        }
+
+        // Algorithmic Voronoi resolution with thumb-ellipse vertical bias (1.18x)
+        // and Pinyin next-letter continuation gravity (12% boost for ambiguous gap/edge taps)
+        let expectedNext = expectedNextPinyinLetters()
+        var bestIdx: Int?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        for (idx, node) in nodes.enumerated() {
+            let r = node.frame
+            let nearestX = max(r.minX, min(point.x, r.maxX))
+            let nearestY = max(r.minY, min(point.y, r.maxY))
+            let edgeDx = point.x - nearestX
+            let edgeDy = (point.y - nearestY) * 1.18
+            let centerDx = point.x - r.midX
+            let centerDy = (point.y - r.midY) * 1.18
+            var dist = hypot(edgeDx, edgeDy) + 0.15 * hypot(centerDx, centerDy)
+            if case .letter(let ch) = node.kind, expectedNext.contains(ch) {
+                dist *= 0.88
+            }
+            if dist < bestScore {
+                bestScore = dist
+                bestIdx = idx
+            }
+        }
+        return bestScore <= 36 ? bestIdx : nil
+    }
+
+    /// Lightweight Pinyin continuation heuristic for ambiguous gap/edge taps.
+    private func expectedNextPinyinLetters() -> Set<String> {
+        guard !isAsciiMode, !preeditTail.isEmpty else { return [] }
+        let tail = preeditTail.lowercased()
+        guard let last = tail.last else { return [] }
+        switch last {
+        case "q", "j", "x":
+            return ["i", "u"]
+        case "z", "c", "s":
+            return ["h", "a", "e", "i", "o", "u"]
+        case "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "r", "w", "y":
+            return ["a", "e", "i", "o", "u", "v"]
+        case "a":
+            return ["i", "o", "n"]
+        case "e":
+            return ["i", "n", "r"]
+        case "i":
+            return ["a", "e", "n", "o", "u"]
+        case "o":
+            return ["u", "n"]
+        case "u":
+            return ["a", "e", "i", "o", "n"]
+        case "n":
+            return ["g", "a", "e", "i", "o", "u"]
+        default:
+            return []
+        }
+    }
+
+    private func setNodePressed(_ idx: Int, pressed: Bool) {
+        let hl = nodes[idx].highlightView
+        if pressed {
+            hl.layer.removeAllAnimations()
+            hl.alpha = 1.0
+        } else {
+            UIView.animate(withDuration: 0.045, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                hl.alpha = 0.0
+            }
+        }
+    }
+
+    private func scheduleDeleteRepeat() {
+        cancelDeleteRepeat()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
+                self?.onDelete?()
+            }
+        }
+        deleteDelayItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func cancelDeleteRepeat() {
+        deleteDelayItem?.cancel()
+        deleteDelayItem = nil
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = nil
+    }
+}
+
+private struct UniformQWERTYTouchSurface: UIViewRepresentable {
+    let shiftState: ShiftState
+    let isAsciiMode: Bool
+    let showHints: Bool
+    let schemaId: String
+    let preeditTail: String
+    let themeKey: String
+    let palette: KeyboardThemePalette
+    let onLetter: (String) -> Void
+    let onShift: () -> Void
+    let onDelete: () -> Void
+
+    func makeUIView(context: Context) -> QWERTYTouchCanvasView {
+        let view = QWERTYTouchCanvasView()
+        updateUIView(view, context: context)
+        return view
+    }
+
+    func updateUIView(_ uiView: QWERTYTouchCanvasView, context: Context) {
+        uiView.onLetter = onLetter
+        uiView.onShift = onShift
+        uiView.onDelete = onDelete
+        uiView.updateState(
+            shiftState: shiftState,
+            isAsciiMode: isAsciiMode,
+            showHints: showHints,
+            schemaId: schemaId,
+            preeditTail: preeditTail,
+            themeKey: themeKey,
+            keyBg: UIColor(palette.keyBackground),
+            specialBg: UIColor(palette.specialKeyBackground),
+            accentBg: UIColor(palette.accent),
+            keyText: UIColor(palette.keyText),
+            accentText: UIColor(palette.accentText),
+            hintText: UIColor(palette.hintText),
+            shadowColor: UIColor(palette.keyShadow)
+        )
+    }
+}
+
+// MARK: - 26-Key QWERTY Layout
+
+private struct LettersKeyboardView: View {
+    @ObservedObject var viewModel: KeyboardViewModel
+    let palette: KeyboardThemePalette
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        let isUpper = viewModel.shiftState != .off
         let showHints = !viewModel.isAsciiMode && viewModel.showDoublePinyinHints
-        let schemaId = viewModel.activeSchemaId
+        let preedit = viewModel.presentation.preeditText
+        let preeditTail = String(preedit.suffix(2))
+        let themeKey = "\(viewModel.themeId.rawValue)-\(colorScheme == .dark ? "d" : "l")"
 
         VStack(spacing: 0) {
-            // Row 1: outer edge touches extend to screen left/right/top
-            HStack(spacing: 0) {
-                ForEach(Array(row1.enumerated()), id: \.element) { idx, key in
-                    LetterKeyButton(
-                        display: isUpper ? key.uppercased() : key,
-                        hint: showHints ? DoublePinyinHints.hint(for: key, schema: schemaId) : nil,
-                        capInsets: UIEdgeInsets(
-                            top: 6,
-                            left: idx == 0 ? 6 : 2.5,
-                            bottom: 3.5,
-                            right: idx == row1.count - 1 ? 6 : 2.5
-                        ),
-                        palette: palette
-                    ) {
-                        viewModel.tapLetter(key)
-                    }
-                }
-            }
-            .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
-
-            // Row 2: `a` and `l` extend their touch zones into the 16pt side margins so edge taps always register
-            HStack(spacing: 0) {
-                ForEach(Array(row2.enumerated()), id: \.element) { idx, key in
-                    LetterKeyButton(
-                        display: isUpper ? key.uppercased() : key,
-                        hint: showHints ? DoublePinyinHints.hint(for: key, schema: schemaId) : nil,
-                        capInsets: UIEdgeInsets(
-                            top: 3.5,
-                            left: idx == 0 ? 20 : 2.5,
-                            bottom: 3.5,
-                            right: idx == row2.count - 1 ? 20 : 2.5
-                        ),
-                        palette: palette
-                    ) {
-                        viewModel.tapLetter(key)
-                    }
-                }
-            }
-            .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
-
-            // Row 3
-            HStack(spacing: 0) {
-                ActionKeyButton(
-                    icon: shiftIconName,
-                    isActive: viewModel.shiftState != .off,
-                    width: 50,
-                    capInsets: UIEdgeInsets(top: 3.5, left: 6, bottom: 3.5, right: 2.5),
-                    palette: palette
-                ) {
-                    viewModel.tapShift()
-                }
-
-                ForEach(row3, id: \.self) { key in
-                    LetterKeyButton(
-                        display: isUpper ? key.uppercased() : key,
-                        hint: showHints ? DoublePinyinHints.hint(for: key, schema: schemaId) : nil,
-                        palette: palette
-                    ) {
-                        viewModel.tapLetter(key)
-                    }
-                }
-
-                RepeatingDeleteButton(
-                    width: 50,
-                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 3.5, right: 6),
-                    palette: palette
-                ) {
-                    viewModel.tapBackspace()
-                }
-            }
+            // Rows 1–3: single uniform-size multi-touch UIKit canvas with algorithmic anti-mistouch
+            UniformQWERTYTouchSurface(
+                shiftState: viewModel.shiftState,
+                isAsciiMode: viewModel.isAsciiMode,
+                showHints: showHints,
+                schemaId: viewModel.activeSchemaId,
+                preeditTail: preeditTail,
+                themeKey: themeKey,
+                palette: palette,
+                onLetter: { viewModel.tapLetter($0) },
+                onShift: { viewModel.tapShift() },
+                onDelete: { viewModel.tapBackspace() }
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 158)
             .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
 
             // Row 4 (Bottom: 123 | 中/英 | Emoji | [Globe] | Spacebar | 简/繁 | Return/Send)
             HStack(spacing: 0) {
                 ActionKeyButton(
                     title: "123",
-                    width: 46,
-                    capInsets: UIEdgeInsets(top: 3.5, left: 6, bottom: 6, right: 2.5),
+                    width: 44,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 4, bottom: 6, right: 2.5),
                     palette: palette
                 ) {
                     viewModel.panelMode = .numbersSymbols
@@ -714,27 +1203,22 @@ private struct LettersKeyboardView: View {
                 .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
 
                 InstantTouchKey(
-                    title: viewModel.presentation.snapshot.isComposing ? "确认" : viewModel.returnKeyTitle,
-                    fontSize: 14,
+                    title: (viewModel.isSendReturnKey && !viewModel.presentation.snapshot.isComposing) ? nil : (viewModel.presentation.snapshot.isComposing ? "确认" : viewModel.returnKeyTitle),
+                    iconName: (viewModel.isSendReturnKey && !viewModel.presentation.snapshot.isComposing) ? "arrow.up" : nil,
+                    fontSize: (viewModel.isSendReturnKey && !viewModel.presentation.snapshot.isComposing) ? 19 : 15,
                     fontWeight: .semibold,
-                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 6, right: 6),
-                    backgroundColor: palette.accent,
-                    foregroundColor: palette.accentText,
+                    cornerRadius: 10,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 6, right: 4),
+                    backgroundColor: (viewModel.presentation.snapshot.isComposing || viewModel.isSendReturnKey) ? palette.accent : palette.specialKeyBackground,
+                    foregroundColor: (viewModel.presentation.snapshot.isComposing || viewModel.isSendReturnKey) ? palette.accentText : palette.keyText,
                     shadowColor: palette.keyShadow,
                     onTouchDown: { viewModel.tapReturn() }
                 )
-                .frame(width: 70)
+                .frame(width: 74)
                 .frame(maxHeight: .infinity)
                 .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
             }
-        }
-    }
-
-    private var shiftIconName: String {
-        switch viewModel.shiftState {
-        case .off: return "shift"
-        case .shifted: return "shift.fill"
-        case .capsLock: return "capslock.fill"
+            .frame(height: 54)
         }
     }
 }
@@ -749,21 +1233,45 @@ private struct SpacebarTrackpadKey: View {
 
     private let stepPoints: CGFloat = 10
 
+    private var cornerBadge: String {
+        if viewModel.isAsciiMode { return "EN" }
+        return viewModel.isTraditionalChinese ? "繁" : "拼"
+    }
+
     var body: some View {
-        Text(viewModel.isTrackpadMode ? "‹ 滑动移动光标 ›" : viewModel.activeSchemaDisplayName)
-            .font(.system(size: 14, weight: viewModel.isTrackpadMode ? .semibold : .medium))
-            .foregroundStyle(viewModel.isTrackpadMode ? palette.accent : palette.keyText)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                viewModel.isTrackpadMode ? palette.accent.opacity(0.18) : palette.keyBackground,
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-            )
-            .shadow(color: palette.keyShadow, radius: 0, x: 0, y: 1)
-            .scaleEffect(isPressed && !viewModel.isTrackpadMode ? 0.96 : 1.0)
-            .animation(.easeOut(duration: 0.06), value: isPressed)
-            .padding(EdgeInsets(top: 3.5, leading: 2.5, bottom: 6, trailing: 2.5))
-            .contentShape(Rectangle())
-            .gesture(
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(viewModel.isTrackpadMode ? palette.accent.opacity(0.20) : palette.keyBackground)
+                .shadow(color: palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            if viewModel.isTrackpadMode {
+                Text("‹ 滑动移动光标 ›")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+            } else {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Text(cornerBadge)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.hintText.opacity(0.85))
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 5)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if isPressed && !viewModel.isTrackpadMode {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.18))
+            }
+        }
+        .padding(EdgeInsets(top: 3.5, leading: 2.5, bottom: 6, trailing: 2.5))
+        .contentShape(Rectangle())
+        .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if !isPressed {
@@ -784,8 +1292,9 @@ private struct SpacebarTrackpadKey: View {
                                 lastStepX += CGFloat(steps) * stepPoints
                                 viewModel.moveCursor(byCharacterOffset: steps)
                             }
-                        } else if abs(value.translation.width) > 12 {
+                        } else if abs(value.translation.width) > 12 && abs(value.translation.height) <= 36 {
                             // Fast horizontal swipe on spacebar enters trackpad mode immediately
+                            // (upstream 36pt vertical threshold avoids mis-triggering on vertical drift)
                             holdTask?.cancel()
                             lastStepX = value.location.x
                             viewModel.beginTrackpadMode()
@@ -843,8 +1352,9 @@ private struct ActionKeyButton: View {
         InstantTouchKey(
             title: title,
             iconName: icon,
-            fontSize: icon != nil ? 16 : 14,
+            fontSize: icon != nil ? 17 : 14.5,
             fontWeight: .medium,
+            cornerRadius: 10,
             capInsets: capInsets,
             backgroundColor: isActive ? palette.accent : palette.specialKeyBackground,
             foregroundColor: isActive ? palette.accentText : palette.keyText,
@@ -865,8 +1375,9 @@ private struct RepeatingDeleteButton: View {
     var body: some View {
         InstantTouchKey(
             iconName: "delete.left",
-            fontSize: 17,
+            fontSize: 18,
             fontWeight: .medium,
+            cornerRadius: 10,
             capInsets: capInsets,
             backgroundColor: palette.specialKeyBackground,
             foregroundColor: palette.keyText,
@@ -879,59 +1390,136 @@ private struct RepeatingDeleteButton: View {
     }
 }
 
-// MARK: - Symbols, Emoji, and NotDeployed Panels
+// MARK: - Apple-Style 2-Page Chinese Symbols Panel
 
 private struct SymbolsKeyboardView: View {
     @ObservedObject var viewModel: KeyboardViewModel
     let palette: KeyboardThemePalette
+    @State private var isMoreSymbols = false
 
-    private let rows: [[String]] = [
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
-        ["，", "。", "？", "！", "：", "；", "“", "”", "（", "）"],
-        ["-", "/", "@", "#", "%", "&", "*", "、", "《", "》"],
-    ]
+    private let page1Row1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+    private let page1Row2 = ["-", "/", ":", ";", "(", ")", "¥", "@", "“", "”"]
+    private let page1Row3 = ["。", "，", "、", "？", "！", "."]
+
+    private let page2Row1 = ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="]
+    private let page2Row2 = ["_", "\\", "|", "~", "<", ">", "€", "£", "$", "·"]
+    private let page2Row3 = ["。", "，", "、", "？", "！", "'"]
 
     var body: some View {
+        let r1 = isMoreSymbols ? page2Row1 : page1Row1
+        let r2 = isMoreSymbols ? page2Row2 : page1Row2
+        let r3 = isMoreSymbols ? page2Row3 : page1Row3
+
         VStack(spacing: 0) {
-            ForEach(rows, id: \.self) { row in
-                HStack(spacing: 0) {
-                    ForEach(row, id: \.self) { sym in
-                        InstantTouchKey(
-                            title: sym,
-                            fontSize: 18,
-                            fontWeight: .regular,
-                            cornerRadius: 7,
-                            backgroundColor: palette.keyBackground,
-                            foregroundColor: palette.keyText,
-                            shadowColor: palette.keyShadow,
-                            onTouchDown: { viewModel.tapSymbol(sym) }
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+            // Row 1
+            HStack(spacing: 0) {
+                ForEach(r1, id: \.self) { sym in
+                    InstantTouchKey(
+                        title: sym,
+                        fontSize: 21,
+                        fontWeight: .regular,
+                        cornerRadius: 10,
+                        backgroundColor: palette.keyBackground,
+                        foregroundColor: palette.keyText,
+                        shadowColor: palette.keyShadow,
+                        onTouchDown: { viewModel.tapSymbol(sym) }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+
+            // Row 2
             HStack(spacing: 0) {
-                ActionKeyButton(title: "返回", width: 63, palette: palette) {
-                    viewModel.panelMode = .letters
+                ForEach(r2, id: \.self) { sym in
+                    InstantTouchKey(
+                        title: sym,
+                        fontSize: 20,
+                        fontWeight: .regular,
+                        cornerRadius: 10,
+                        backgroundColor: palette.keyBackground,
+                        foregroundColor: palette.keyText,
+                        shadowColor: palette.keyShadow,
+                        onTouchDown: { viewModel.tapSymbol(sym) }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                InstantTouchKey(
-                    title: "空格",
-                    fontSize: 14,
-                    fontWeight: .regular,
-                    cornerRadius: 7,
-                    backgroundColor: palette.keyBackground,
-                    foregroundColor: palette.keyText,
-                    shadowColor: palette.keyShadow,
-                    onTouchDown: { viewModel.tapSymbol(" ") }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                RepeatingDeleteButton(width: 47, palette: palette) {
+            }
+
+            // Row 3: #+= | 6 punctuation keys | Delete
+            HStack(spacing: 0) {
+                ActionKeyButton(
+                    title: isMoreSymbols ? "123" : "#+=",
+                    width: 48,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 4, bottom: 3.5, right: 2.5),
+                    palette: palette
+                ) {
+                    isMoreSymbols.toggle()
+                }
+
+                ForEach(r3, id: \.self) { sym in
+                    InstantTouchKey(
+                        title: sym,
+                        fontSize: 21,
+                        fontWeight: .regular,
+                        cornerRadius: 10,
+                        backgroundColor: palette.keyBackground,
+                        foregroundColor: palette.keyText,
+                        shadowColor: palette.keyShadow,
+                        onTouchDown: { viewModel.tapSymbol(sym) }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                RepeatingDeleteButton(
+                    width: 48,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 3.5, right: 4),
+                    palette: palette
+                ) {
                     viewModel.tapBackspace()
                 }
             }
+
+            // Row 4: 拼音 | Emoji | Spacebar | Return/Send
+            HStack(spacing: 0) {
+                ActionKeyButton(
+                    title: "拼音",
+                    width: 46,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 4, bottom: 6, right: 2.5),
+                    palette: palette
+                ) {
+                    viewModel.panelMode = .letters
+                }
+
+                ActionKeyButton(
+                    icon: "face.smiling",
+                    width: 42,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 6, right: 2.5),
+                    palette: palette
+                ) {
+                    viewModel.panelMode = .emoji
+                }
+
+                SpacebarTrackpadKey(viewModel: viewModel, palette: palette)
+
+                InstantTouchKey(
+                    title: viewModel.isSendReturnKey ? nil : viewModel.returnKeyTitle,
+                    iconName: viewModel.isSendReturnKey ? "arrow.up" : nil,
+                    fontSize: viewModel.isSendReturnKey ? 19 : 15,
+                    fontWeight: .semibold,
+                    cornerRadius: 10,
+                    capInsets: UIEdgeInsets(top: 3.5, left: 2.5, bottom: 6, right: 4),
+                    backgroundColor: viewModel.isSendReturnKey ? palette.accent : palette.specialKeyBackground,
+                    foregroundColor: viewModel.isSendReturnKey ? palette.accentText : palette.keyText,
+                    shadowColor: palette.keyShadow,
+                    onTouchDown: { viewModel.tapReturn() }
+                )
+                .frame(width: 74)
+                .frame(maxHeight: .infinity)
+            }
+            .frame(height: 54)
         }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 2.5)
+        .padding(.horizontal, 1.5)
+        .padding(.top, 2.5)
     }
 }
 

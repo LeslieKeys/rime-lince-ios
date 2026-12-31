@@ -26,6 +26,9 @@ constexpr size_t maxCorrectionsBeforeWholeOriginal = 1;
 // Prefix-truncation variants were frequently left unused in opt-in samples.
 // The 0.5 edit-cost offset is a conservative 3-point native score penalty.
 constexpr double prefixTruncationPenalty = 0.5;
+constexpr double maxFullPinyinProbeEditCost = 2.0;
+constexpr double relaxedFullPinyinProbeEditCost = 4.5;
+constexpr size_t relaxedMinInputLength = 8;
 std::string text(const char* value) { return value ? value : ""; }
 // Text equality alone cannot distinguish a lowercase dictionary word from a
 // raw-code echo. Callers must also require full Phrase coverage in the private
@@ -185,6 +188,20 @@ void Engine::buildCorrection(const std::string& variants) {
     if (!originals.empty() && originalWeights.empty()) return;
     std::istringstream lines(variants);
     std::string variant;
+    bool relaxHeader = false;
+    if (std::getline(lines, variant) && variant == "#relax-unsegmentable") {
+        relaxHeader = true;
+    } else {
+        lines.clear();
+        lines.seekg(0);
+    }
+    const bool fullPinyin = (std::string(schema) == "lince");
+    const double activeMaxFullPinyinProbeEditCost =
+        (relaxHeader && fullPinyin && original.size() >= relaxedMinInputLength)
+        ? relaxedFullPinyinProbeEditCost : maxFullPinyinProbeEditCost;
+    // An explicit apostrophe boundary is a deliberate whole-spelling hint: keep
+    // originals[0] first while still allowing corrections from slot 2 onward.
+    const bool protectApostropheTop = fullPinyin && hasWholeOriginal && original.find('\'') != std::string::npos;
     int count = 0;
     while (count++ < 96 && std::getline(lines, variant)) {
         if (std::chrono::steady_clock::now() >= deadline) break;
@@ -199,6 +216,7 @@ void Engine::buildCorrection(const std::string& variants) {
             searchCost = value;
             variant.resize(delimiter);
         }
+        if (fullPinyin && searchCost && *searchCost > activeMaxFullPinyinProbeEditCost) continue;
         if (!correctionSpelling(variant) || variant == original) continue;
         api_->clear_composition(probe);
         if (!api_->set_input(probe, variant.c_str()) || text(api_->get_input(probe)) != variant) continue;
@@ -241,7 +259,8 @@ void Engine::buildCorrection(const std::string& variants) {
             [](const auto& a, const auto& b) { return *a.score > *b.score; });
         if (corrections_.size() > maxCorrections) corrections_.resize(maxCorrections);
         for (const auto& item : corrections_)
-            if (item.originalIndex >= 0) correctionPromoted_.push_back(item.originalIndex);
+            if (item.originalIndex >= 0 && !(protectApostropheTop && item.originalIndex == 0))
+                correctionPromoted_.push_back(item.originalIndex);
         std::sort(correctionPromoted_.begin(), correctionPromoted_.end());
         // Preserve Rime's original order, require a clear lead over complete
         // candidates, and interleave corrections instead of flooding a menu
@@ -256,7 +275,7 @@ void Engine::buildCorrection(const std::string& variants) {
             size_t inserted = 0;
             const auto insertionLimit = hasWholeOriginal ? maxCorrectionsBeforeWholeOriginal : maxCorrections;
             // Unscored schema items keep their native priority.
-            while (!beforeProtected && next < corrections_.size() && weight != originalWeights.end() &&
+            while (!(protectApostropheTop && i == 0) && !beforeProtected && next < corrections_.size() && weight != originalWeights.end() &&
                    inserted < insertionLimit && outranksOriginal(*corrections_[next].score, weight->second)) {
                 correctionPositions_.push_back(position++);
                 ++next;

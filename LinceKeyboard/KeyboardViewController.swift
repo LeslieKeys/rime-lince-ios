@@ -7,15 +7,15 @@ final class KeyboardViewController: UIInputViewController {
     private var hostingController: UIHostingController<KeyboardRootView>?
     private var heightConstraint: NSLayoutConstraint?
 
-    static let totalKeyboardHeight: CGFloat = 258
+    static let totalKeyboardHeight: CGFloat = 262
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
 
-        // Explicitly anchor the UIInputViewController height to a compact 258pt
-        // (4pt top curve inset + 42pt candidate/preedit bar + 212pt keys).
+        // Explicitly anchor the UIInputViewController height to 262pt
+        // (4pt top curve inset + 46pt single-row candidate bar + 212pt 4-row keys).
         let height = view.heightAnchor.constraint(equalToConstant: Self.totalKeyboardHeight)
         height.priority = UILayoutPriority(999)
         height.isActive = true
