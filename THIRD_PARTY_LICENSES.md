@@ -1,6 +1,6 @@
 # 第三方开源组件与许可声明 (Third-Party Licenses & Notices)
 
-本项目 **猞猁拼音 iOS (`rime-lince-ios`)** 基于 **GNU Lesser General Public License v2.1 (`LGPL-2.1-or-later`)** 开源发布，完整协议正文见仓库根目录 [LICENSE](LICENSE)。
+本项目 **猞猁拼音 iOS (`rime-lince-ios`)** 基于 **GNU General Public License v3.0 (`GPL-3.0-or-later`)** 开源发布，完整协议正文见仓库根目录 [LICENSE](LICENSE)。
 
 ## 上游项目与衍生来源
 
@@ -29,6 +29,6 @@
 | **Lua 5.4** | [lua.org](https://www.lua.org/) | `MIT` |
 | **Boost Headers** | [boost.org](https://www.boost.org/) | `BSL-1.0` |
 
-## LGPL-2.1 源码获取与重新构建说明
+## GPL-3.0 源码获取与重新构建说明
 
-根据 GNU LGPL v2.1 协议要求，本仓库公开提供完整的 iOS 客户端源码、C++/Objective-C++ 直连桥接层源码，以及完整的第三方依赖与词库构建脚本（`Native/librime-ios/build_ios.py` 与 `Tools/bundle_ios.py`），任何用户均可自由修改、重新编译并重新链接全部组件。
+根据 GNU GPL v3.0 协议要求（及上游 LGPL-2.1 第 3 条转换条款），本仓库公开提供完整的 iOS 客户端源码、C++/Objective-C++ 直连桥接层源码，以及完整的第三方依赖与词库构建脚本（`Native/librime-ios/build_ios.py` 与 `Tools/bundle_ios.py`），任何用户均可自由修改、重新编译并分发。

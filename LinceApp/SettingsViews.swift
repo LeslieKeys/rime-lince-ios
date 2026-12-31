@@ -697,7 +697,7 @@ struct AboutView: View {
                         .padding(.horizontal, 8)
                     HStack(spacing: 8) {
                         StatusPill(text: "v\(appVersion)", color: LinceBrand.primary)
-                        StatusPill(text: "LGPL-2.1", color: .indigo)
+                        StatusPill(text: "GPL-3.0", color: .indigo)
                         StatusPill(text: "100% 离线", color: .teal)
                     }
                     .padding(.top, 2)
@@ -729,7 +729,7 @@ struct AboutView: View {
                 AboutInfoRow(title: "当前版本", value: "\(appVersion) (\(buildNumber))")
                 AboutInfoRow(title: "应用包名", value: LinceConstants.appBundleId)
                 AboutInfoRow(title: "共享容器", value: LinceConstants.appGroupId)
-                AboutInfoRow(title: "开源协议", value: "GNU LGPL-2.1-or-later")
+                AboutInfoRow(title: "开源协议", value: "GNU GPL-3.0-or-later")
             }
 
             // Source Code & Privacy
@@ -738,7 +738,7 @@ struct AboutView: View {
                     icon: "chevron.left.forwardslash.chevron.right",
                     color: .primary,
                     title: "猞猁拼音 iOS",
-                    subtitle: "LeslieKeys/rime-lince-ios · LGPL-2.1-or-later",
+                    subtitle: "LeslieKeys/rime-lince-ios · GPL-3.0-or-later",
                     urlString: "https://github.com/LeslieKeys/rime-lince-ios"
                 )
                 AboutLinkRow(
@@ -939,7 +939,7 @@ private struct OpenSourceLicensesView: View {
     var body: some View {
         List {
             Section("本项目许可") {
-                Text("猞猁拼音 iOS 基于 GNU Lesser General Public License v2.1 (LGPL-2.1-or-later) 开源发布，继承自上游 rime-lince-android 与 Fcitx5-Android 生态。")
+                Text("猞猁拼音 iOS 基于 GNU General Public License v3.0 (GPL-3.0-or-later) 开源发布，依据上游 LGPL-2.1 转换条款并与内置 GPL-3.0 词库保持一致。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

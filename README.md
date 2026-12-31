@@ -13,7 +13,7 @@
 <a href="https://github.com/LeslieKeys/rime-lince-ios/releases"><img src="https://img.shields.io/github/v/release/LeslieKeys/rime-lince-ios?style=flat-square&label=release&color=228B5B" height="20" alt="Release"></a>
 <a href="https://github.com/LeslieKeys/rime-lince-ios/stargazers"><img src="https://img.shields.io/github/stars/LeslieKeys/rime-lince-ios?style=flat-square&color=yellow" height="20" alt="Stars"></a>
 <a href="https://github.com/LeslieKeys/rime-lince-ios/issues"><img src="https://img.shields.io/github/issues/LeslieKeys/rime-lince-ios?style=flat-square" height="20" alt="Issues"></a>
-<a href="https://github.com/LeslieKeys/rime-lince-ios/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1-blue?style=flat-square" height="20" alt="License"></a>
+<a href="https://github.com/LeslieKeys/rime-lince-ios/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" height="20" alt="License"></a>
 <img src="https://img.shields.io/badge/platform-iOS%2017%2B-black?style=flat-square&logo=apple&logoColor=white" height="20" alt="Platform">
 <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" height="20" alt="Swift">
 
@@ -119,7 +119,7 @@ cd Packages/LinceCore && swift test
 
 ## 📜 开源协议与致谢
 
-本项目基于 **[GNU Lesser General Public License v2.1 (LGPL-2.1-or-later)](LICENSE)** 开源发布。第三方组件与词库许可详情请参阅 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)** 开源发布。第三方组件与词库许可详情请参阅 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
 
 特别致谢：
 * **[LIPiston](https://github.com/LIPiston)** — [rime-lince-android](https://github.com/LIPiston/rime-lince-android) 与 [rime-lince](https://github.com/LIPiston/rime-lince) 原作者
