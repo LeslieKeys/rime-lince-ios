@@ -674,11 +674,11 @@ struct AboutView: View {
     @State private var showPrivacySheet = false
 
     private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? LinceConstants.appVersion
+        LinceConstants.appVersion
     }
 
     private var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
     }
 
     var body: some View {
