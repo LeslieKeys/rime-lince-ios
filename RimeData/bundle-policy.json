@@ -1,0 +1,143 @@
+{
+  "formatVersion": 1,
+  "policyVersion": 1,
+  "resourceEpoch": 30,
+  "repository": "https://github.com/LIPiston/rime-lince.git",
+  "androidUpstreamCommit": "8c724066c963fcf5399062450066ae16a4d46f5b",
+  "schemas": [
+    "lince",
+    "lince_14",
+    "lince_9",
+    "double_pinyin",
+    "double_pinyin_14",
+    "double_pinyin_flypy",
+    "double_pinyin_flypy_14",
+    "double_pinyin_shoudao"
+  ],
+  "dependencies": [
+    "melt_eng",
+    "melt_eng_shoudao",
+    "radical_pinyin",
+    "radical_pinyin_double_pinyin",
+    "radical_pinyin_flypy",
+    "radical_pinyin_shoudao"
+  ],
+  "rootFiles": [
+    "default.yaml",
+    "lince.dict.yaml",
+    "melt_eng.dict.yaml",
+    "radical_pinyin.dict.yaml",
+    "symbols_v.yaml",
+    "symbols_caps_v.yaml",
+    "custom_phrase.txt"
+  ],
+  "directories": [
+    "cn_dicts",
+    "en_dicts",
+    "lua",
+    "opencc"
+  ],
+  "excludedFiles": [
+    "cn_dicts/hotwords.dict.yaml"
+  ],
+  "optionalUserFiles": [
+    "custom_phrase_double.txt"
+  ],
+  "seedOnly": [
+    "custom_phrase.txt",
+    "lua/cold_word_drop/drop_words.lua",
+    "lua/cold_word_drop/hide_words.lua",
+    "lua/cold_word_drop/reduce_freq_words.lua"
+  ],
+  "licenses": [
+    {
+      "id": "prediction-adapter",
+      "status": "reviewed",
+      "license": "GPL-3.0-only",
+      "source": "LIPiston/rime-lince ccd6f1d9128b4eb1638f396641ca434f972c7dcf; extracted and maintained in rime-lince-android",
+      "evidence": "licenses/prediction/Android-MIGRATION.md",
+      "patterns": [
+        "lince_prediction.yaml",
+        "lua/lince_prediction*.lua"
+      ]
+    },
+    {
+      "id": "prediction-public",
+      "status": "reviewed",
+      "license": "CC-BY-2.0-FR AND GPL-3.0-only",
+      "source": "Tatoeba contributors and LufsX contributors; frozen attributed public prediction corpus",
+      "evidence": "licenses/prediction/Tatoeba-NOTICE.txt",
+      "reviewNotes": "Frozen source IDs, authors, URLs, transformations, source hashes and build provenance accompany the generated snapshot in licenses/prediction. No user histories are bundled; local personal learning requires the Android opt-in preference, owner session grant and accepted commit acknowledgement.",
+      "patterns": [
+        "predict.db",
+        "lince-prediction-resources/*"
+      ]
+    },
+    {
+      "id": "lince",
+      "status": "reviewed",
+      "license": "GPL-3.0-only AND third-party notices",
+      "source": "LIPiston/rime-lince; iDvel/rime-ice and contributors",
+      "evidence": "licenses/Credits.md",
+      "patterns": [
+        "*"
+      ]
+    },
+    {
+      "id": "cpd",
+      "status": "reviewed",
+      "license": "CC-BY-SA-4.0",
+      "source": "wuhgit/CustomPinyinDictionary; converted and deduplicated by rime-lince",
+      "evidence": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "patterns": [
+        "cn_dicts/cpd.dict.yaml"
+      ]
+    },
+    {
+      "id": "moegirl",
+      "status": "reviewed",
+      "license": "CC-BY-NC-SA-4.0",
+      "source": "萌娘百科及贡献者; outloudvi/mw2fcitx",
+      "evidence": "https://zh.moegirl.org.cn/萌娘百科:著作权信息",
+      "reviewNotes": "Reviewed for the maintained non-commercial use. Generated dictionary header states source and CC BY-NC-SA 4.0, gives a representative original-page URL and marks the modifications. The source does not retain a page URL for every normalized title; this limitation is disclosed rather than presented as a complete entry-to-page map.",
+      "patterns": [
+        "cn_dicts/moegirl.dict.yaml"
+      ]
+    },
+    {
+      "id": "minecraft",
+      "status": "reviewed",
+      "license": "CC-BY-NC-SA-3.0",
+      "source": "中文 Minecraft Wiki 贡献者; oldherl and LIPiston/fcitx5-pinyin-minecraft; converted to Rime",
+      "evidence": "https://zh.minecraft.wiki/w/Minecraft_Wiki:著作权",
+      "reviewNotes": "Reviewed for the maintained non-commercial use. Maintainer supplied the CC BY-NC-SA 3.0 footer and additional-terms notice; upstream README and Weird Gloop Licensing oldid=1299 corroborate attribution requirements. Generated header names contributors, terms, modifications and representative page/history URLs and disclaims Mojang/Microsoft affiliation. The source does not retain a page URL for every normalized title; the examples are disclosed as examples.",
+      "patterns": [
+        "cn_dicts/minecraft-cn.dict.yaml"
+      ]
+    },
+    {
+      "id": "hko",
+      "status": "reviewed",
+      "license": "HKO non-commercial data conditions",
+      "source": "香港特别行政区政府 / 香港天文台; upstream corrections described in Credits",
+      "evidence": "licenses/HKO-Data.txt",
+      "reviewNotes": "Reviewed 2026-12-19 for the maintainer's non-commercial free distribution only. Complete government ownership, HKO source, intellectual property notice, non-commercial conditions and prescribed disclaimer are bundled verbatim and reachable through the offline license index. Source corrections are disclosed in Credits; commercial reuse requires separate review and authorization.",
+      "patterns": [
+        "lua/lunar.db"
+      ]
+    },
+    {
+      "id": "english-scowl",
+      "status": "reviewed",
+      "license": "SCOWL/ESDB custom permissive terms; retain copyright and notice",
+      "source": "en-wl/wordlist; SCOWL / English Speller Database, fixed commit 92f7c7b7943e0f51d29a267cb5f402d5ed78f28b",
+      "evidence": "licenses/SCOWL-Copyright.txt",
+      "patterns": [
+        "en_dicts/scowl.dict.yaml"
+      ]
+    }
+  ],
+  "sharedOpencc": [
+    "s2t.json"
+  ]
+}

@@ -1,0 +1,31 @@
+# Build artifacts
+.build/
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Native build caches & outputs (built via Native/librime-ios/build_ios.py)
+Native/librime-ios/work/
+Native/librime-ios/Rime.xcframework/
+Native/direct-rime/build/
+
+# SwiftPM & Xcode
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+
+# Bundled Rime output & upstream clones (fetched/generated via Tools/bundle_ios.py --sync-upstream)
+LinceApp/Resources/RimeBundle/
+RimeData/rime-lince/
+RimeData/rime-prelude/
+dist/
+
+# macOS
+.DS_Store
+__pycache__/
+*.pyc
