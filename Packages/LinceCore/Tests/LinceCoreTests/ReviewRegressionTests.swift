@@ -206,4 +206,238 @@ final class ReviewRegressionTests: XCTestCase {
         session.end()
         backend.stop()
     }
+
+    /// 6. Verifies that clicking a displayed candidate ALWAYS commits that exact word even after
+    ///    `DislikedCandidatesStore` filtering shifts displayed indices away from `pageLocalIndex`,
+    ///    and that stale `(generation, revision)` taps are safely rejected instead of committing wrong text.
+    func testClickedCandidateMatchesCommittedTextAfterFilteringAndRejectsStaleRevision() throws {
+        let bundleURL = Self.repoBundleURL()
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+            throw XCTSkip("RimeBundle not present at \(bundleURL.path)")
+        }
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lince-click-match-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = AppGroupStore(rootURL: tmp)
+        let installer = LinceBundleInstaller(store: store)
+        let pending = try installer.installResources(from: bundleURL)
+
+        let defaults = UserDefaults(suiteName: "test.click.match.\(UUID().uuidString)")!
+        let settings = LinceSettingsStore(defaults: defaults)
+        let backend = DirectRimeBackend(store: store)
+        try backend.start(fullCheck: true, minLogLevel: 2)
+        XCTAssertTrue(backend.deploy())
+        try installer.markDeploymentSucceeded(pending)
+
+        let session = LinceInputSession(backend: backend, settings: settings)
+        _ = session.begin(program: "test-click-match")
+
+        // Type "keyi" and dislike the original top-1 candidate so displayed[0] has pageLocalIndex >= 1
+        var pres = RimePresentation.empty
+        for ch in "keyi" {
+            pres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+        }
+        XCTAssertGreaterThanOrEqual(pres.candidates.count, 2)
+        let originalTop0 = pres.candidates[0].text
+        session.dislikedStore.add(originalTop0)
+
+        // Re-type "keyi" so present() filters out originalTop0
+        _ = session.clearComposition()
+        for ch in "keyi" {
+            pres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+        }
+        XCTAssertFalse(pres.candidates.isEmpty)
+        let displayedFirst = pres.candidates[0]
+        XCTAssertNotEqual(displayedFirst.text, originalTop0)
+        XCTAssertGreaterThanOrEqual(displayedFirst.pageLocalIndex, 1, "Filtered candidate[0] should retain native pageLocalIndex >= 1")
+
+        // Stale revision tap MUST be rejected (nil)
+        let staleResult = session.selectCandidate(
+            item: displayedFirst,
+            expectedGeneration: pres.snapshot.generation,
+            expectedRevision: pres.snapshot.revision - 1
+        )
+        XCTAssertNil(staleResult, "Stale revision tap must be rejected")
+
+        // Matching (generation, revision) tap MUST commit the exact displayed candidate text
+        let commitPres = session.selectCandidate(
+            item: displayedFirst,
+            expectedGeneration: pres.snapshot.generation,
+            expectedRevision: pres.snapshot.revision
+        )
+        XCTAssertNotNil(commitPres)
+        XCTAssertEqual(
+            commitPres?.snapshot.commit,
+            displayedFirst.text,
+            "Clicked candidate text '\(displayedFirst.text)' must exactly match committed text"
+        )
+
+        session.end()
+        backend.stop()
+    }
+
+    /// 7. Verifies that when ALL candidates on the current page are disliked, `present()`
+    ///    returns an empty candidate list instead of silently restoring the full unfiltered list.
+    func testDislikedFilteringAllCandidatesReturnsEmptyList() throws {
+        let bundleURL = Self.repoBundleURL()
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+            throw XCTSkip("RimeBundle not present at \(bundleURL.path)")
+        }
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lince-dislike-all-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = AppGroupStore(rootURL: tmp)
+        let installer = LinceBundleInstaller(store: store)
+        let pending = try installer.installResources(from: bundleURL)
+        let settings = LinceSettingsStore(defaults: UserDefaults(suiteName: "test.dislike.all.\(UUID().uuidString)")!)
+        let backend = DirectRimeBackend(store: store)
+        try backend.start(fullCheck: true, minLogLevel: 2)
+        XCTAssertTrue(backend.deploy())
+        try installer.markDeploymentSucceeded(pending)
+
+        let session = LinceInputSession(backend: backend, settings: settings)
+        _ = session.begin(program: "test-dislike-all")
+
+        var pres = RimePresentation.empty
+        for ch in "ni" {
+            pres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+        }
+        XCTAssertFalse(pres.candidates.isEmpty)
+        for item in pres.candidates {
+            session.dislikedStore.add(item.text)
+        }
+
+        _ = session.clearComposition()
+        for ch in "ni" {
+            pres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+        }
+        XCTAssertTrue(pres.candidates.isEmpty, "When every candidate on the page is disliked, candidate list must be empty")
+
+        session.end()
+        backend.stop()
+    }
+
+    /// 8. Verifies `buildCorrectionIfStable` atomically aborts without mutating native state
+    ///    when a newer input sequence has already been marked.
+    func testBuildCorrectionIfStableAbortsWhenNewInputArrives() throws {
+        let bundleURL = Self.repoBundleURL()
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+            throw XCTSkip("RimeBundle not present at \(bundleURL.path)")
+        }
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lince-atomic-corr-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = AppGroupStore(rootURL: tmp)
+        let installer = LinceBundleInstaller(store: store)
+        let pending = try installer.installResources(from: bundleURL)
+        let settings = LinceSettingsStore(defaults: UserDefaults(suiteName: "test.atomic.corr.\(UUID().uuidString)")!)
+        let backend = DirectRimeBackend(store: store)
+        try backend.start(fullCheck: true, minLogLevel: 2)
+        XCTAssertTrue(backend.deploy())
+        try installer.markDeploymentSucceeded(pending)
+
+        let session = LinceInputSession(backend: backend, settings: settings)
+        _ = session.begin(program: "test-atomic-corr")
+
+        var pres = RimePresentation.empty
+        for ch in "mekiyou" {
+            pres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+        }
+        let staleSeq = backend.markNewInputEvent()
+        // Simulate a newer key arriving before correction runs
+        _ = backend.markNewInputEvent()
+
+        let result = session.runDeferredCorrection(
+            expectedGeneration: pres.snapshot.generation,
+            expectedRevision: pres.snapshot.revision,
+            expectedSeq: staleSeq,
+            minIdleSeconds: 0.0
+        )
+        XCTAssertNil(result, "Atomic correction must abort when a newer input sequence arrived")
+
+        session.end()
+        backend.stop()
+    }
+
+    /// 9. Verifies `needsInstall()` detects when an installed managed file is deleted or tampered with.
+    func testNeedsInstallDetectsDeletedOrTamperedDeployedFile() throws {
+        let bundleURL = Self.repoBundleURL()
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+            throw XCTSkip("RimeBundle not present at \(bundleURL.path)")
+        }
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lince-integrity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = AppGroupStore(rootURL: tmp)
+        let installer = LinceBundleInstaller(store: store)
+        let pending = try installer.installResources(from: bundleURL)
+
+        // Create build/default.yaml so store.isDeployed becomes true once marked succeeded
+        let buildDir = store.userDataURL.appendingPathComponent("build", isDirectory: true)
+        try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+        try "config_version: '1.0'\n".write(to: buildDir.appendingPathComponent("default.yaml"), atomically: true, encoding: .utf8)
+        try installer.markDeploymentSucceeded(pending)
+
+        XCTAssertFalse(installer.needsInstall(bundleURL: bundleURL), "Freshly installed valid bundle must not need reinstall")
+
+        // Delete one managed file and verify integrity check catches it
+        if let firstManaged = pending.managedFiles.first {
+            let target = store.userDataURL.appendingPathComponent(firstManaged)
+            try FileManager.default.removeItem(at: target)
+            XCTAssertTrue(installer.needsInstall(bundleURL: bundleURL), "Deleting a managed file must trigger needsInstall")
+
+            // Restore wrong content (tampered) and verify SHA-256 mismatch is caught
+            try "tampered".write(to: target, atomically: true, encoding: .utf8)
+            XCTAssertTrue(installer.needsInstall(bundleURL: bundleURL), "Tampering with a managed file must trigger needsInstall")
+        }
+    }
+
+    /// 10. Verifies restoring `custom_phrase.txt` when `backend.deploy()` fails does NOT bump `deployToken`.
+    func testBackupCustomPhraseDeployFailureDoesNotBumpToken() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lince-bak-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = AppGroupStore(rootURL: tmp)
+        try store.ensureDirectories()
+        let buildDir = store.userDataURL.appendingPathComponent("build", isDirectory: true)
+        try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+        try "config_version: '1.0'\n".write(to: buildDir.appendingPathComponent("default.yaml"), atomically: true, encoding: .utf8)
+
+        let initialState = InstalledBundleState(
+            contentSha256: "abc",
+            resourceEpoch: 1,
+            installedFiles: [],
+            installedSharedFiles: [],
+            deployedAt: Date(),
+            status: .deployed,
+            deployToken: "initial-token-1",
+            customPhraseSha256: nil
+        )
+        try JSONEncoder().encode(initialState).write(to: store.bundleStateURL, options: .atomic)
+
+        let settings = LinceSettingsStore(defaults: UserDefaults(suiteName: "test.bak.fail.\(UUID().uuidString)")!)
+        let manager = BackupManager(store: store, settings: settings)
+        try "测试\tceshi\t100\n".write(to: store.customPhraseURL, atomically: true, encoding: .utf8)
+        let bakURL = try manager.exportBackup(using: nil)
+
+        // Pass an unstarted backend so `backend.deploy()` returns false
+        let unstartedBackend = DirectRimeBackend(store: store)
+        let res = try manager.importBackup(from: bakURL, using: unstartedBackend)
+        XCTAssertTrue(res.restoredCustomPhrase)
+        XCTAssertTrue(res.failedDicts.contains("custom_phrase.txt"))
+        XCTAssertEqual(
+            store.readBundleState()?.deployToken,
+            "initial-token-1",
+            "Failed deploy must NOT bump deployToken"
+        )
+    }
 }

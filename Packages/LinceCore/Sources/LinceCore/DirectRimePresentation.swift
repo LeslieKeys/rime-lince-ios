@@ -178,6 +178,28 @@ public struct RimePresentation: Equatable, Sendable {
     /// Mapping from displayed index -> native page-local index when personal context reranking reorders candidates.
     public let personalOrderMap: [Int]?
 
+    public init(
+        snapshot: RimeSnapshot,
+        preeditText: String,
+        preeditCaretOffset: Int,
+        correctedRanges: [NSRange],
+        candidates: [CandidateItem],
+        isDoublePinyin: Bool,
+        isPredicting: Bool,
+        hasCorrection: Bool,
+        personalOrderMap: [Int]?
+    ) {
+        self.snapshot = snapshot
+        self.preeditText = preeditText
+        self.preeditCaretOffset = preeditCaretOffset
+        self.correctedRanges = correctedRanges
+        self.candidates = candidates
+        self.isDoublePinyin = isDoublePinyin
+        self.isPredicting = isPredicting
+        self.hasCorrection = hasCorrection
+        self.personalOrderMap = personalOrderMap
+    }
+
     public static let empty = RimePresentation(
         snapshot: RimeSnapshot(native: DRSnapshot()),
         preeditText: "",

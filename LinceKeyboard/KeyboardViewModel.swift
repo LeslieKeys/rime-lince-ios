@@ -22,14 +22,27 @@ final class KeyboardViewModel: ObservableObject {
 
     private var backend: DirectRimeBackend?
     private var session: LinceInputSession?
+    private var engineStartTask: Task<Void, Never>?
+    private var engineStartToken: UInt64 = 0
+    private var attachSessionToken: UInt64 = 0
+    private var isAttached: Bool = false
     private var loadedDeployRevision: String?
     private var lastWasProtectedEditor: Bool = false
+    private var lastTrailingHanContext: String = ""
+    private var activeNativeGeneration: Int64 = 0
+    private var lastAudioClickTime: CFTimeInterval = 0
     private weak var controller: UIInputViewController?
+    var onHeightChanged: ((CGFloat) -> Void)?
     private var lastShiftTapTime: Date = .distantPast
     private var inputPipelineSeq: UInt64 = 0
     private var hasActiveMarkedText: Bool = false
-    private var suppressHostTextDidChangeCount: Int = 0
+    private var lastMarkedText: String?
+    private var lastMarkedSelectedRange: NSRange?
+    private var suppressHostTextDidChangeUntil: CFTimeInterval = 0
     private var correctionTask: Task<Void, Never>?
+    private var swipeTask: Task<Void, Never>?
+    private var swipeAlternatesTask: Task<Void, Never>?
+    private var swipeGestureId: UInt64 = 0
     private var expandedLoadTask: Task<Void, Never>?
     private var expandedLoadToken: UInt64 = 0
     private var expandedRawOffset: Int = 0
@@ -42,6 +55,7 @@ final class KeyboardViewModel: ObservableObject {
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
     @Published var isDeployed: Bool = false
+    @Published var isEngineLoading: Bool = false
     @Published var presentation: RimePresentation = .empty
     @Published var panelMode: KeyboardPanelMode = .letters
     @Published var shiftState: ShiftState = .off
@@ -52,14 +66,38 @@ final class KeyboardViewModel: ObservableObject {
     @Published var isExpandedCandidates: Bool = false
     @Published var expandedCandidates: [ExpandedCandidateItem] = []
     @Published var isTrackpadMode: Bool = false
+    @Published var isSwipingActive: Bool = false
     @Published var activeSchemaId: String
     @Published var themeId: LinceThemeId
     @Published var showDoublePinyinHints: Bool
     @Published var swipeTypingEnabled: Bool
+    @Published var numberRowEnabled: Bool
+    @Published var keyboardHeightPreset: KeyboardHeightPreset
+    @Published var oneHandMode: OneHandMode
+    @Published var isManualPrivacyMode: Bool = false
+    @Published var transientToast: String?
     @Published var needsGlobeKey: Bool = true
     @Published var hasFullAccess: Bool = false
 
     var isUsingAppGroupContainer: Bool { store.isUsingAppGroupContainer }
+
+    /// Swipe decoder currently produces Full Pinyin; restrict swipe to Full Pinyin so
+    /// Double Pinyin schemas never receive incompatible full-pinyin replay sequences.
+    var isSwipeEffectivelyEnabled: Bool {
+        swipeTypingEnabled && !isAsciiMode && activeSchemaId == LinceSchemaId.fullPinyin.rawValue
+    }
+
+    var keysAreaHeight: CGFloat {
+        let padBonus: CGFloat = (UIDevice.current.userInterfaceIdiom == .pad) ? 34 : 0
+        let base = keyboardHeightPreset.keysHeight + (numberRowEnabled ? 38 : 0)
+        // Guarantee comfortable row height even when Compact + Number Row are combined
+        let safeMin: CGFloat = numberRowEnabled ? 236 : 194
+        return max(base, safeMin) + padBonus
+    }
+
+    var totalKeyboardHeight: CGFloat {
+        4 + 46 + keysAreaHeight
+    }
 
     init(store: AppGroupStore = AppGroupStore()) {
         self.store = store
@@ -69,11 +107,16 @@ final class KeyboardViewModel: ObservableObject {
         self.themeId = settings.themeId
         self.showDoublePinyinHints = settings.doublePinyinKeyHints
         self.swipeTypingEnabled = settings.swipeTypingEnabled
+        self.numberRowEnabled = settings.numberRowEnabled
+        self.keyboardHeightPreset = settings.keyboardHeightPreset
+        self.oneHandMode = settings.oneHandMode
         self.isTraditionalChinese = settings.traditionalChinese
     }
 
     func attach(to controller: UIInputViewController) {
         self.controller = controller
+        self.attachSessionToken &+= 1
+        self.isAttached = true
         self.needsGlobeKey = controller.needsInputModeSwitchKey
         self.hasFullAccess = controller.hasFullAccess
         prepareHaptics()
@@ -86,9 +129,19 @@ final class KeyboardViewModel: ObservableObject {
         themeId = settings.themeId
         showDoublePinyinHints = settings.doublePinyinKeyHints
         swipeTypingEnabled = settings.swipeTypingEnabled
+        numberRowEnabled = settings.numberRowEnabled
+        keyboardHeightPreset = settings.keyboardHeightPreset
+        oneHandMode = settings.oneHandMode
         isTraditionalChinese = settings.traditionalChinese
         isDeployed = store.isDeployed
         updateReturnKeyTitle()
+        onHeightChanged?(totalKeyboardHeight)
+    }
+
+    func setOneHandMode(_ mode: OneHandMode) {
+        triggerKeyFeedback()
+        oneHandMode = mode
+        settings.oneHandMode = mode
     }
 
     func startEngineIfDeployed() {
@@ -103,28 +156,63 @@ final class KeyboardViewModel: ObservableObject {
             stopAndResetBackend()
         }
 
-        if backend == nil {
-            let b = DirectRimeBackend(store: store)
+        if backend != nil {
+            beginInputSession()
+            return
+        }
+
+        // Non-blocking cold start: render the 26-key surface immediately at 0ms while
+        // `DirectRimeBackend` initializes off the main thread.
+        guard engineStartTask == nil else { return }
+        engineStartToken &+= 1
+        let startToken = engineStartToken
+        isEngineLoading = true
+        let storeRef = self.store
+        let settingsRef = self.settings
+        engineStartTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let b = DirectRimeBackend(store: storeRef)
             do {
                 try b.start(fullCheck: false, minLogLevel: 2)
-                self.backend = b
-                self.session = LinceInputSession(backend: b, settings: settings)
-                self.loadedDeployRevision = currentRev
+                let sess = LinceInputSession(backend: b, settings: settingsRef)
+                await MainActor.run {
+                    guard let self, self.isAttached, self.engineStartToken == startToken else {
+                        b.stopAsync()
+                        return
+                    }
+                    self.engineStartTask = nil
+                    self.isEngineLoading = false
+                    self.backend = b
+                    self.session = sess
+                    self.loadedDeployRevision = currentRev
+                    self.beginInputSession()
+                }
             } catch {
-                stopAndResetBackend()
-                return
+                b.stopAsync()
+                await MainActor.run {
+                    guard let self, self.engineStartToken == startToken else { return }
+                    self.engineStartTask = nil
+                    self.isEngineLoading = false
+                    self.stopAndResetBackend()
+                }
             }
         }
-        beginInputSession()
     }
 
     private func stopAndResetBackend() {
+        engineStartToken &+= 1
+        engineStartTask?.cancel()
+        engineStartTask = nil
+        isEngineLoading = false
         cancelAsyncTasks()
-        session?.end()
-        backend?.stop()
+        activeNativeGeneration = 0
+        lastTrailingHanContext = ""
+        let oldSession = session
+        let oldBackend = backend
         session = nil
         backend = nil
         loadedDeployRevision = nil
+        oldSession?.endAsync()
+        oldBackend?.stopAsync()
         isExpandedCandidates = false
         expandedCandidates.removeAll(keepingCapacity: false)
         presentation = .empty
@@ -137,34 +225,51 @@ final class KeyboardViewModel: ObservableObject {
         let isSecure = proxy?.isSecureTextEntry == true
         lastWasProtectedEditor = isSecure
         let before = isSecure ? nil : proxy?.documentContextBeforeInput
+        lastTrailingHanContext = HostContextCollector.trailingHanContext(
+            from: before,
+            isProtectedEditor: isSecure
+        )
         let pres = session.begin(
             program: "ios-keyboard",
             isProtectedEditor: isSecure,
             documentBeforeCursor: before
         )
+        activeNativeGeneration = pres.snapshot.generation
         applyPresentation(pres, allowCommit: false)
     }
 
     func handleTextDidChange() {
         updateReturnKeyTitle()
-        if suppressHostTextDidChangeCount > 0 {
-            suppressHostTextDidChangeCount -= 1
+        guard isAttached else { return }
+        let now = CACurrentMediaTime()
+        if now < suppressHostTextDidChangeUntil {
             return
         }
         guard let session else { return }
         let proxy = controller?.textDocumentProxy
-        let isSecure = proxy?.isSecureTextEntry == true
+        let isSecure = isManualPrivacyMode || (proxy?.isSecureTextEntry == true)
         let privacyChanged = (isSecure != lastWasProtectedEditor)
-        lastWasProtectedEditor = isSecure
+        // Skip internal marked-text echo changes when privacy state did not change
+        if hasActiveMarkedText && !privacyChanged {
+            return
+        }
         let before = isSecure ? nil : proxy?.documentContextBeforeInput
+        let trailingHan = HostContextCollector.trailingHanContext(
+            from: before,
+            isProtectedEditor: isSecure
+        )
+        guard privacyChanged || trailingHan != lastTrailingHanContext else {
+            return
+        }
+        lastWasProtectedEditor = isSecure
+        lastTrailingHanContext = trailingHan
         let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let pres = session.updateHostContext(documentBeforeCursor: before, isProtectedEditor: isSecure)
+            guard privacyChanged else { return }
             DispatchQueue.main.async {
-                guard let self, self.inputPipelineSeq == seq else { return }
-                if privacyChanged || pres != self.presentation {
-                    self.applyPresentation(pres, allowCommit: false)
-                }
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
             }
         }
     }
@@ -176,43 +281,118 @@ final class KeyboardViewModel: ObservableObject {
     }
 
     func teardown() {
+        isAttached = false
+        attachSessionToken &+= 1
+        engineStartToken &+= 1
+        swipeGestureId &+= 1
+        if let session {
+            inputPipelineSeq = session.backend.markNewInputEvent()
+        } else {
+            inputPipelineSeq &+= 1
+        }
+        engineStartTask?.cancel()
+        engineStartTask = nil
+        isEngineLoading = false
         cancelAsyncTasks()
         clearMarkedTextIfNeeded()
+        activeNativeGeneration = 0
+        isManualPrivacyMode = false
         isTrackpadMode = false
-        session?.end()
+        isSwipingActive = false
+        session?.endAsync()
     }
 
-    // MARK: - Key Handling (Non-blocking FIFO pipeline + 110ms burst-debounced correction)
+    func toggleManualPrivacyMode() {
+        triggerKeyFeedback()
+        isManualPrivacyMode.toggle()
+        let effectivePrivate = isManualPrivacyMode || (controller?.textDocumentProxy.isSecureTextEntry == true)
+        lastWasProtectedEditor = effectivePrivate
+        showToast(isManualPrivacyMode ? "隐私模式已开启（不学习、不读上下文）" : "已恢复普通模式")
+        guard let session else { return }
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let pres = session.updateHostContext(documentBeforeCursor: nil, isProtectedEditor: effectivePrivate)
+            DispatchQueue.main.async {
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
+            }
+        }
+    }
+
+    func insertDynamicPhrase(trigger: String) {
+        guard let expanded = DynamicPhraseExpander.expand(trigger: trigger) else { return }
+        insertPlainText(expanded, commitComposition: true)
+    }
+
+    /// Unified plain-text insertion path for digits, dynamic phrases, and symbols that
+    /// cleanly commits/clears any active composition before inserting into the host.
+    func insertPlainText(_ text: String, commitComposition: Bool = true) {
+        triggerKeyFeedback()
+        cancelAsyncTasks()
+        guard let session else {
+            commitTextToHost(text)
+            return
+        }
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let current = session.currentPresentation
+            var updated: RimePresentation?
+            if current.snapshot.isComposing {
+                updated = commitComposition ? session.commitComposition() : session.clearComposition()
+            } else if current.isPredicting {
+                updated = session.clearComposition()
+            }
+            DispatchQueue.main.async {
+                guard let self, self.isAttached else { return }
+                if let updated {
+                    if !updated.snapshot.commit.isEmpty && updated.snapshot.generation == self.activeNativeGeneration {
+                        self.commitTextToHost(updated.snapshot.commit)
+                    }
+                    if self.inputPipelineSeq == seq {
+                        self.applyPresentation(updated, allowCommit: false)
+                    }
+                }
+                guard self.inputPipelineSeq == seq else { return }
+                self.commitTextToHost(text)
+            }
+        }
+    }
+
+    // MARK: - Key Handling (Coalesced non-blocking FIFO pipeline + double-gated utility correction)
 
     func tapLetter(_ lower: String) {
+        let touchTime = CFAbsoluteTimeGetCurrent()
         triggerKeyFeedback()
         cancelAsyncTasks()
 
         let charStr = (shiftState == .off) ? lower : lower.uppercased()
         if shiftState == .shifted { shiftState = .off }
 
-        if isAsciiMode || !isDeployed {
-            controller?.textDocumentProxy.insertText(charStr)
+        if isAsciiMode || !isDeployed || session == nil {
+            commitTextToHost(charStr)
             return
         }
 
         guard let session, let scalar = charStr.unicodeScalars.first else { return }
         let sym = Int32(scalar.value)
         let mask: Int32 = (charStr != lower) ? (1 << 0) : 0
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
+        let seq = session.backend.markNewInputEvent(now: touchTime)
+        inputPipelineSeq = seq
 
-        // Dispatch onto `rime-main` FIFO queue without blocking @MainActor
-        session.backend.enqueueAsync { [weak self] in
-            let pres = session.processKey(sym: sym, mask: mask, runCorrection: false)
+        // Dispatch onto `rime-main` high-priority input lane without blocking @MainActor.
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let result = session.processKeyCoalesced(sym: sym, mask: mask, expectedSeq: seq)
+            guard !result.commit.isEmpty || result.presentation != nil else { return }
             DispatchQueue.main.async {
-                guard let self else { return }
-                if !pres.snapshot.commit.isEmpty {
-                    self.commitTextToHost(pres.snapshot.commit)
+                guard let self, self.isAttached else { return }
+                if !result.commit.isEmpty && result.generation == self.activeNativeGeneration {
+                    self.commitTextToHost(result.commit)
                 }
-                // Coalesce stale intermediate UI updates during rapid typing bursts
-                guard self.inputPipelineSeq == seq else { return }
+                guard let pres = result.presentation, self.inputPipelineSeq == seq else { return }
                 self.applyPresentation(pres, allowCommit: false)
+                session.backend.recordEndToEndLatency(ms: (CFAbsoluteTimeGetCurrent() - touchTime) * 1000.0)
                 self.scheduleDeferredCorrectionIfNeeded(session: session, pres: pres, expectedSeq: seq)
             }
         }
@@ -227,16 +407,22 @@ final class KeyboardViewModel: ObservableObject {
               pres.snapshot.page == 0 else { return }
         let gen = pres.snapshot.generation
         let rev = pres.snapshot.revision
-        correctionTask = Task.detached(priority: .userInitiated) { [weak self] in
-            try? await Task.sleep(nanoseconds: 110_000_000) // 110ms burst debounce: never contends with fast typing
+        correctionTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: 115_000_000) // 115ms burst debounce
             guard !Task.isCancelled else { return }
-            guard let corrected = session.runDeferredCorrection(expectedGeneration: gen, expectedRevision: rev) else {
+            guard let corrected = session.runDeferredCorrection(
+                expectedGeneration: gen,
+                expectedRevision: rev,
+                expectedSeq: expectedSeq,
+                minIdleSeconds: 0.11
+            ) else {
                 return
             }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self,
                       self.inputPipelineSeq == expectedSeq,
+                      self.activeNativeGeneration == gen,
                       self.presentation.snapshot.generation == gen,
                       self.presentation.snapshot.revision == rev else { return }
                 self.applyPresentation(corrected, allowCommit: false)
@@ -244,62 +430,99 @@ final class KeyboardViewModel: ObservableObject {
         }
     }
 
-    func handleSwipe(points: [CGPoint], keyCenters: [String: CGPoint], keyWidth: CGFloat) {
-        guard swipeTypingEnabled, !isAsciiMode, isDeployed, let session else { return }
+    /// Two-stage non-blocking swipe pipeline:
+    /// 1. Pure-Swift trajectory decoding runs off `rime-main` on a background thread.
+    /// 2. Best pinyin replays on `rime-main` high-priority `.input` lane -> immediate primary candidates.
+    /// 3. Runner-up alternates probe asynchronously on `.utility` -> `.correction` lane.
+    func handleSwipe(
+        points: [CGPoint],
+        keyCenters: [String: CGPoint],
+        keyWidth: CGFloat,
+        undoLeadingTap: Bool = false
+    ) {
+        guard isSwipeEffectivelyEnabled, isDeployed, let session else { return }
+        let liftOffTime = CFAbsoluteTimeGetCurrent()
         cancelAsyncTasks()
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
+        swipeGestureId &+= 1
+        let gid = swipeGestureId
+        let seq = session.backend.markNewInputEvent(now: liftOffTime)
+        inputPipelineSeq = seq
         if settings.hapticFeedbackEnabled && hasFullAccess {
             selectionHaptic.selectionChanged()
         }
-        session.backend.enqueueAsync { [weak self] in
-            guard let pres = session.decodeAndApplySwipe(
+
+        // Preserve top-5 decoded paths so close pinyin competitors are not dropped before Rime probing
+        let maxResults = 5
+
+        swipeTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // Stage 0: Pure Swift decode OFF `rime-main` so the native owner thread stays free
+            let decoded = session.decodeSwipeTrajectory(
                 points: points,
                 keyCenters: keyCenters,
                 keyWidth: keyWidth,
-                undoLeadingTap: true
-            ) else { return }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if !pres.snapshot.commit.isEmpty {
-                    self.commitTextToHost(pres.snapshot.commit)
+                maxResults: maxResults
+            )
+            guard !Task.isCancelled,
+                  session.backend.isInputSeqCurrent(seq),
+                  let best = decoded.first,
+                  !best.pinyin.isEmpty else {
+                return
+            }
+            let alternates = Array(decoded.dropFirst().map(\.pinyin))
+
+            // Stage 1: Fast primary replay on `rime-main` `.input` lane (no buildCorrection wait)
+            session.backend.enqueueAsync(kind: .input) { [weak self] in
+                guard session.backend.isInputSeqCurrent(seq) else { return }
+                let pres = session.applySwipePrimary(
+                    pinyin: best.pinyin,
+                    undoLeadingTap: undoLeadingTap
+                )
+                DispatchQueue.main.async {
+                    guard let self,
+                          self.isAttached,
+                          self.swipeGestureId == gid,
+                          self.inputPipelineSeq == seq else { return }
+                    if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
+                        self.commitTextToHost(pres.snapshot.commit)
+                    }
+                    self.applyPresentation(pres, allowCommit: false)
+                    session.backend.recordEndToEndLatency(ms: (CFAbsoluteTimeGetCurrent() - liftOffTime) * 1000.0)
+
+                    // Stage 2: Background runner-up alternate probing on `.utility`
+                    guard !alternates.isEmpty,
+                          pres.snapshot.isComposing,
+                          pres.snapshot.commit.isEmpty else { return }
+                    let gen = pres.snapshot.generation
+                    let rev = pres.snapshot.revision
+                    self.swipeAlternatesTask = Task.detached(priority: .utility) { [weak self] in
+                        guard !Task.isCancelled else { return }
+                        guard let enriched = session.applySwipeAlternates(
+                            alternates: alternates,
+                            expectedGeneration: gen,
+                            expectedRevision: rev,
+                            expectedSeq: seq
+                        ) else {
+                            return
+                        }
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            guard let self,
+                                  self.isAttached,
+                                  self.swipeGestureId == gid,
+                                  self.inputPipelineSeq == seq,
+                                  self.activeNativeGeneration == gen,
+                                  self.presentation.snapshot.generation == gen,
+                                  self.presentation.snapshot.revision == rev else { return }
+                            self.applyPresentation(enriched, allowCommit: false)
+                        }
+                    }
                 }
-                guard self.inputPipelineSeq == seq else { return }
-                self.applyPresentation(pres, allowCommit: false)
             }
         }
     }
 
     func tapSymbol(_ text: String) {
-        triggerKeyFeedback()
-        cancelAsyncTasks()
-        guard let session else {
-            controller?.textDocumentProxy.insertText(text)
-            return
-        }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
-            let current = session.currentPresentation
-            var updated: RimePresentation?
-            if current.snapshot.isComposing {
-                updated = session.commitComposition()
-            } else if current.isPredicting {
-                updated = session.clearComposition()
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let updated {
-                    if !updated.snapshot.commit.isEmpty {
-                        self.commitTextToHost(updated.snapshot.commit)
-                    }
-                    if self.inputPipelineSeq == seq {
-                        self.applyPresentation(updated, allowCommit: false)
-                    }
-                }
-                self.commitTextToHost(text)
-            }
-        }
+        insertPlainText(text, commitComposition: true)
     }
 
     func tapBackspace() {
@@ -309,17 +532,15 @@ final class KeyboardViewModel: ObservableObject {
             controller?.textDocumentProxy.deleteBackward()
             return
         }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let current = session.currentPresentation
             if current.isPredicting {
                 let cleared = session.clearComposition()
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    if self.inputPipelineSeq == seq {
-                        self.applyPresentation(cleared, allowCommit: false)
-                    }
+                    guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                    self.applyPresentation(cleared, allowCommit: false)
                     self.controller?.textDocumentProxy.deleteBackward()
                 }
                 return
@@ -327,8 +548,8 @@ final class KeyboardViewModel: ObservableObject {
             if current.snapshot.isComposing {
                 let pres = session.processKey(sym: 0xff08, runCorrection: false)
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    if !pres.snapshot.commit.isEmpty {
+                    guard let self, self.isAttached else { return }
+                    if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
                         self.commitTextToHost(pres.snapshot.commit)
                     }
                     guard self.inputPipelineSeq == seq else { return }
@@ -345,7 +566,8 @@ final class KeyboardViewModel: ObservableObject {
                 return
             }
             DispatchQueue.main.async {
-                self?.controller?.textDocumentProxy.deleteBackward()
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                self.controller?.textDocumentProxy.deleteBackward()
             }
         }
     }
@@ -354,18 +576,18 @@ final class KeyboardViewModel: ObservableObject {
         triggerKeyFeedback()
         cancelAsyncTasks()
         guard let session, !isAsciiMode else {
-            controller?.textDocumentProxy.insertText(" ")
+            commitTextToHost(" ")
             return
         }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let current = session.currentPresentation
             if current.snapshot.isComposing && !current.candidates.isEmpty {
                 let pres = session.selectCandidate(displayedIndex: 0)
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    if !pres.snapshot.commit.isEmpty {
+                    guard let self, self.isAttached else { return }
+                    if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
                         self.commitTextToHost(pres.snapshot.commit)
                     }
                     guard self.inputPipelineSeq == seq else { return }
@@ -384,8 +606,8 @@ final class KeyboardViewModel: ObservableObject {
                 cleared = session.clearComposition()
             }
             DispatchQueue.main.async {
-                guard let self else { return }
-                if let cleared, self.inputPipelineSeq == seq {
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                if let cleared {
                     self.applyPresentation(cleared, allowCommit: false)
                 }
                 self.commitTextToHost(" ")
@@ -400,15 +622,15 @@ final class KeyboardViewModel: ObservableObject {
             commitTextToHost("\n")
             return
         }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let current = session.currentPresentation
             if current.snapshot.isComposing {
                 let pres = session.processKey(sym: 0xff0d, runCorrection: false)
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    if !pres.snapshot.commit.isEmpty {
+                    guard let self, self.isAttached else { return }
+                    if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
                         self.commitTextToHost(pres.snapshot.commit)
                     }
                     if self.inputPipelineSeq == seq {
@@ -422,8 +644,8 @@ final class KeyboardViewModel: ObservableObject {
                 cleared = session.clearComposition()
             }
             DispatchQueue.main.async {
-                guard let self else { return }
-                if let cleared, self.inputPipelineSeq == seq {
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                if let cleared {
                     self.applyPresentation(cleared, allowCommit: false)
                 }
                 self.commitTextToHost("\n")
@@ -456,8 +678,19 @@ final class KeyboardViewModel: ObservableObject {
             isAsciiMode.toggle()
             return
         }
-        let pres = session.toggleAscii()
-        applyPresentation(pres)
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let pres = session.toggleAscii()
+            DispatchQueue.main.async {
+                guard let self, self.isAttached else { return }
+                if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
+                    self.commitTextToHost(pres.snapshot.commit)
+                }
+                guard self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
+            }
+        }
     }
 
     func toggleTraditionalChinese() {
@@ -467,36 +700,91 @@ final class KeyboardViewModel: ObservableObject {
         isTraditionalChinese = next
         settings.traditionalChinese = next
         guard let session else { return }
-        let pres = session.setTraditional(next)
-        applyPresentation(pres, allowCommit: false)
-        if isExpandedCandidates && pres.snapshot.isComposing {
-            loadInitialExpandedCandidates()
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let pres = session.setTraditional(next)
+            DispatchQueue.main.async {
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
+                if self.isExpandedCandidates && pres.snapshot.isComposing {
+                    self.loadInitialExpandedCandidates()
+                }
+            }
         }
     }
 
     func dismissPrediction() {
         cancelAsyncTasks()
-        guard let session else { return }
-        let pres = session.clearComposition()
-        applyPresentation(pres)
         isExpandedCandidates = false
         expandedCandidates.removeAll(keepingCapacity: false)
+        guard let session else { return }
+        let seq = session.backend.markNewInputEvent()
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let pres = session.clearComposition()
+            DispatchQueue.main.async {
+                guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
+            }
+        }
+    }
+
+    func selectCandidate(_ item: CandidateItem, generation: Int64, revision: Int64) {
+        triggerKeyFeedback()
+        cancelAsyncTasks()
+        guard let session else { return }
+        let seq = session.backend.markNewInputEvent()
+        let attachToken = attachSessionToken
+        let expectedHost = controller
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            guard let pres = session.selectCandidate(
+                item: item,
+                expectedGeneration: generation,
+                expectedRevision: revision
+            ) else {
+                return
+            }
+            DispatchQueue.main.async {
+                guard let self,
+                      self.isAttached,
+                      self.attachSessionToken == attachToken,
+                      self.controller === expectedHost,
+                      self.inputPipelineSeq == seq else { return }
+                if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
+                    self.commitTextToHost(pres.snapshot.commit)
+                }
+                self.applyPresentation(pres, allowCommit: false)
+                if !pres.snapshot.isComposing {
+                    self.isExpandedCandidates = false
+                    self.expandedCandidates.removeAll(keepingCapacity: false)
+                } else if self.isExpandedCandidates {
+                    self.loadInitialExpandedCandidates()
+                }
+            }
+        }
     }
 
     func selectCandidate(at displayedIndex: Int) {
         triggerKeyFeedback()
         cancelAsyncTasks()
         guard let session else { return }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        let seq = session.backend.markNewInputEvent()
+        let attachToken = attachSessionToken
+        let expectedHost = controller
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let pres = session.selectCandidate(displayedIndex: displayedIndex)
             DispatchQueue.main.async {
-                guard let self else { return }
-                if !pres.snapshot.commit.isEmpty {
+                guard let self,
+                      self.isAttached,
+                      self.attachSessionToken == attachToken,
+                      self.controller === expectedHost,
+                      self.inputPipelineSeq == seq else { return }
+                if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
                     self.commitTextToHost(pres.snapshot.commit)
                 }
-                guard self.inputPipelineSeq == seq else { return }
                 self.applyPresentation(pres, allowCommit: false)
                 if !pres.snapshot.isComposing {
                     self.isExpandedCandidates = false
@@ -512,16 +800,21 @@ final class KeyboardViewModel: ObservableObject {
         triggerKeyFeedback()
         cancelAsyncTasks()
         guard let session else { return }
-        inputPipelineSeq &+= 1
-        let seq = inputPipelineSeq
-        session.backend.enqueueAsync { [weak self] in
+        let seq = session.backend.markNewInputEvent()
+        let attachToken = attachSessionToken
+        let expectedHost = controller
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
             let pres = session.selectGlobalCandidate(globalIndex)
             DispatchQueue.main.async {
-                guard let self else { return }
-                if !pres.snapshot.commit.isEmpty {
+                guard let self,
+                      self.isAttached,
+                      self.attachSessionToken == attachToken,
+                      self.controller === expectedHost,
+                      self.inputPipelineSeq == seq else { return }
+                if !pres.snapshot.commit.isEmpty && pres.snapshot.generation == self.activeNativeGeneration {
                     self.commitTextToHost(pres.snapshot.commit)
                 }
-                guard self.inputPipelineSeq == seq else { return }
                 self.applyPresentation(pres, allowCommit: false)
                 if !pres.snapshot.isComposing {
                     self.isExpandedCandidates = false
@@ -529,6 +822,75 @@ final class KeyboardViewModel: ObservableObject {
                 } else {
                     self.loadInitialExpandedCandidates()
                 }
+            }
+        }
+    }
+
+    func deleteCandidate(globalIndex: Int) {
+        triggerKeyFeedback()
+        cancelAsyncTasks()
+        guard let session else { return }
+        let seq = session.backend.markNewInputEvent()
+        let attachToken = attachSessionToken
+        let expectedHost = controller
+        inputPipelineSeq = seq
+        session.backend.enqueueAsync(kind: .input) { [weak self] in
+            let pres = session.deleteCandidate(globalIndex: globalIndex)
+            DispatchQueue.main.async {
+                guard let self,
+                      self.isAttached,
+                      self.attachSessionToken == attachToken,
+                      self.controller === expectedHost,
+                      self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
+                self.showToast("已删除该词频")
+                if self.isExpandedCandidates && pres.snapshot.isComposing {
+                    self.loadInitialExpandedCandidates()
+                }
+            }
+        }
+    }
+
+    func addCandidateToCustomDictionary(word: String) {
+        let code = presentation.preeditText
+            .replacingOccurrences(of: " ", with: "")
+            .lowercased()
+            .filter { $0 >= "a" && $0 <= "z" }
+        guard !word.isEmpty, !code.isEmpty else { return }
+        let manager = CustomDictionaryManager(store: store)
+        do {
+            try manager.addEntry(CustomDictEntry(word: word, code: code, weight: 100))
+            showToast("已加入自定义词库：\(word)")
+        } catch {
+            showToast("添加失败")
+        }
+    }
+
+    func dislikeCandidate(word: String) {
+        triggerKeyFeedback()
+        guard let session else { return }
+        session.dislikedStore.add(word)
+        let filtered = presentation.candidates.filter { $0.text != word }
+        presentation = RimePresentation(
+            snapshot: presentation.snapshot,
+            preeditText: presentation.preeditText,
+            preeditCaretOffset: presentation.preeditCaretOffset,
+            correctedRanges: presentation.correctedRanges,
+            candidates: filtered,
+            isDoublePinyin: presentation.isDoublePinyin,
+            isPredicting: presentation.isPredicting,
+            hasCorrection: presentation.hasCorrection,
+            personalOrderMap: presentation.personalOrderMap
+        )
+        showToast("不再推荐：\(word)")
+    }
+
+    private func showToast(_ message: String) {
+        transientToast = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if self?.transientToast == message {
+                self?.transientToast = nil
             }
         }
     }
@@ -557,7 +919,7 @@ final class KeyboardViewModel: ObservableObject {
         expandedLoadToken &+= 1
         let token = expandedLoadToken
         expandedIsLoading = true
-        expandedLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
+        expandedLoadTask = Task.detached(priority: .utility) { [weak self] in
             let page = session.loadExpandedCandidatesPage(rawOffset: expectedRawOffset, limit: pageSize)
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -595,10 +957,17 @@ final class KeyboardViewModel: ObservableObject {
             let maxCaret = presentation.preeditText.utf8.count
             let nextCaret = max(0, min(maxCaret, currentCaret + delta))
             if nextCaret != currentCaret {
-                let pres = session.setCaretPosition(nextCaret)
-                applyPresentation(pres, allowCommit: false)
+                let seq = session.backend.markNewInputEvent()
+                inputPipelineSeq = seq
                 if settings.hapticFeedbackEnabled && hasFullAccess {
                     selectionHaptic.selectionChanged()
+                }
+                session.backend.enqueueAsync(kind: .input) { [weak self] in
+                    let pres = session.setCaretPosition(nextCaret)
+                    DispatchQueue.main.async {
+                        guard let self, self.isAttached, self.inputPipelineSeq == seq else { return }
+                        self.applyPresentation(pres, allowCommit: false)
+                    }
                 }
             }
         } else {
@@ -606,6 +975,12 @@ final class KeyboardViewModel: ObservableObject {
             if settings.hapticFeedbackEnabled && hasFullAccess {
                 selectionHaptic.selectionChanged()
             }
+        }
+    }
+
+    func setSwipingActive(_ active: Bool) {
+        if isSwipingActive != active {
+            isSwipingActive = active
         }
     }
 
@@ -636,9 +1011,9 @@ final class KeyboardViewModel: ObservableObject {
         // Immediately seed the drawer from already-rendered candidates so frame 1 of the
         // spring dropdown animation is populated with zero blank flash.
         if expandedCandidates.isEmpty && !presentation.candidates.isEmpty {
-            expandedCandidates = presentation.candidates.enumerated().map { idx, item in
+            expandedCandidates = presentation.candidates.map { item in
                 ExpandedCandidateItem(
-                    globalIndex: idx,
+                    globalIndex: item.globalIndex,
                     text: item.text,
                     comment: item.comment,
                     isCorrection: item.isCorrection
@@ -652,7 +1027,7 @@ final class KeyboardViewModel: ObservableObject {
         expandedRawOffset = 0
         expandedIsLoading = true
         expandedHasMore = false
-        expandedLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
+        expandedLoadTask = Task.detached(priority: .utility) { [weak self] in
             let page = session.loadExpandedCandidatesPage(rawOffset: 0, limit: pageSize)
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -672,25 +1047,32 @@ final class KeyboardViewModel: ObservableObject {
     private func cancelAsyncTasks() {
         correctionTask?.cancel()
         correctionTask = nil
+        swipeTask?.cancel()
+        swipeTask = nil
+        swipeAlternatesTask?.cancel()
+        swipeAlternatesTask = nil
         invalidateExpandedLoads()
     }
 
     private func commitTextToHost(_ text: String) {
         guard let proxy = controller?.textDocumentProxy else { return }
+        suppressHostTextDidChangeUntil = CACurrentMediaTime() + 0.08
         if hasActiveMarkedText {
-            suppressHostTextDidChangeCount += 1
             proxy.unmarkText()
             hasActiveMarkedText = false
+            lastMarkedText = nil
+            lastMarkedSelectedRange = nil
         }
-        suppressHostTextDidChangeCount += 1
         proxy.insertText(text)
     }
 
     private func clearMarkedTextIfNeeded() {
         guard hasActiveMarkedText, let proxy = controller?.textDocumentProxy else { return }
-        suppressHostTextDidChangeCount += 1
+        suppressHostTextDidChangeUntil = CACurrentMediaTime() + 0.08
         proxy.unmarkText()
         hasActiveMarkedText = false
+        lastMarkedText = nil
+        lastMarkedSelectedRange = nil
     }
 
     private func syncInlineMarkedText(for pres: RimePresentation) {
@@ -700,17 +1082,29 @@ final class KeyboardViewModel: ObservableObject {
             let byteOffset = max(0, min(marked.utf8.count, pres.preeditCaretOffset))
             let utf8Index = marked.utf8.index(marked.utf8.startIndex, offsetBy: byteOffset)
             let utf16Offset = marked.utf16.distance(from: marked.utf16.startIndex, to: utf8Index)
-            suppressHostTextDidChangeCount += 1
-            proxy.setMarkedText(marked, selectedRange: NSRange(location: utf16Offset, length: 0))
+            let range = NSRange(location: utf16Offset, length: 0)
+            // Skip redundant host IPC when marked text & caret are unchanged
+            if hasActiveMarkedText && lastMarkedText == marked && lastMarkedSelectedRange == range {
+                return
+            }
+            suppressHostTextDidChangeUntil = CACurrentMediaTime() + 0.08
+            proxy.setMarkedText(marked, selectedRange: range)
             hasActiveMarkedText = true
+            lastMarkedText = marked
+            lastMarkedSelectedRange = range
         } else if hasActiveMarkedText {
-            suppressHostTextDidChangeCount += 1
+            suppressHostTextDidChangeUntil = CACurrentMediaTime() + 0.08
             proxy.unmarkText()
             hasActiveMarkedText = false
+            lastMarkedText = nil
+            lastMarkedSelectedRange = nil
         }
     }
 
     private func applyPresentation(_ pres: RimePresentation, allowCommit: Bool = true) {
+        if pres.snapshot.generation > 0 {
+            activeNativeGeneration = pres.snapshot.generation
+        }
         if allowCommit && !pres.snapshot.commit.isEmpty {
             commitTextToHost(pres.snapshot.commit)
         }
@@ -732,7 +1126,11 @@ final class KeyboardViewModel: ObservableObject {
     private func triggerKeyFeedback() {
         if settings.hapticFeedbackEnabled && hasFullAccess {
             keyHaptic.impactOccurred(intensity: 0.78)
-            UIDevice.current.playInputClick()
+            let now = CACurrentMediaTime()
+            if now - lastAudioClickTime >= 0.028 {
+                lastAudioClickTime = now
+                UIDevice.current.playInputClick()
+            }
         }
     }
 

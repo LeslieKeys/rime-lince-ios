@@ -59,4 +59,69 @@ final class SwipeDecoderTests: XCTestCase {
             )
         }
     }
+
+    func testDecodesNoisyAndOneHandSwipes() {
+        // Narrow One-Hand mode key grid (keyWidth = 26, rowH = 44) with deterministic hand-tremor jitter
+        let centers = Self.makeStandardKeyCenters(keyWidth: 26, gapH: 4, rowH: 44, gapV: 7)
+        let cases = ["nihao", "zhongguo", "beijing", "keyi", "xiexie"]
+        for word in cases {
+            let clean = Self.synthPath(word: word, centers: centers, stepsPerSegment: 8)
+            let noisy = clean.enumerated().map { idx, pt -> CGPoint in
+                // Deterministic +-4pt jitter on interior points, +-2.5pt at start/end
+                let amp: CGFloat = (idx == 0 || idx == clean.count - 1) ? 2.5 : 4.0
+                let jx = CGFloat(((idx * 37) % 11) - 5) / 5.0 * amp
+                let jy = CGFloat(((idx * 53) % 11) - 5) / 5.0 * amp
+                return CGPoint(x: pt.x + jx, y: pt.y + jy)
+            }
+            let results = PinyinSwipeDecoder.decode(
+                points: noisy,
+                keyCenters: centers,
+                keyWidth: 26,
+                prior: nil,
+                maxResults: 5
+            )
+            let topPinyins = results.map(\.pinyin)
+            XCTAssertTrue(
+                topPinyins.contains(word),
+                "Expected '\(word)' in top-5 noisy one-hand swipe candidates, got: \(topPinyins)"
+            )
+        }
+    }
+
+    func testTwentyCommonWordsTop1AndTop3Accuracy() {
+        let centers = Self.makeStandardKeyCenters()
+        let words = [
+            "nihao", "zhongguo", "shenme", "xianzai", "women",
+            "beijing", "xiexie", "keyi", "meiyou", "zhidao",
+            "jintian", "mingtian", "pengyou", "shijian", "gongzuo",
+            "xuexi", "zaijian", "kuaile", "wenti", "xihuan",
+        ]
+        var top1Hits = 0
+        var top3Hits = 0
+        var misses: [String] = []
+
+        for word in words {
+            let path = Self.synthPath(word: word, centers: centers, stepsPerSegment: 6)
+            let results = PinyinSwipeDecoder.decode(
+                points: path,
+                keyCenters: centers,
+                keyWidth: 34,
+                prior: nil,
+                maxResults: 5
+            )
+            let topPinyins = results.map(\.pinyin)
+            if topPinyins.first == word { top1Hits += 1 }
+            if topPinyins.prefix(3).contains(word) {
+                top3Hits += 1
+            } else {
+                misses.append("\(word)->\(topPinyins.prefix(3))")
+            }
+        }
+
+        XCTAssertGreaterThanOrEqual(
+            top3Hits,
+            18,
+            "Expected >= 18/20 words in Top-3 (got Top-1: \(top1Hits)/20, Top-3: \(top3Hits)/20, misses: \(misses))"
+        )
+    }
 }

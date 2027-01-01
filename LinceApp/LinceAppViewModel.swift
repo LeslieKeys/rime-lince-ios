@@ -7,6 +7,7 @@ final class LinceAppViewModel: ObservableObject {
     let store: AppGroupStore
     let settings: LinceSettingsStore
     let personalStore: PersonalContextPreferenceStore
+    let dislikedStore: DislikedCandidatesStore
     let backupManager: BackupManager
     let customDictManager: CustomDictionaryManager
 
@@ -19,6 +20,7 @@ final class LinceAppViewModel: ObservableObject {
 
     @Published var activeSchemaId: String
     @Published var autocorrectionEnabled: Bool
+    @Published var autocorrectionStrength: AutocorrectionStrength
     @Published var doublePinyinPreedit: Bool
     @Published var doublePinyinKeyHints: Bool
     @Published var predictionEnabled: Bool
@@ -26,9 +28,13 @@ final class LinceAppViewModel: ObservableObject {
     @Published var traditionalChinese: Bool
     @Published var hapticFeedbackEnabled: Bool
     @Published var swipeTypingEnabled: Bool
+    @Published var numberRowEnabled: Bool
+    @Published var keyboardHeightPreset: KeyboardHeightPreset
+    @Published var oneHandMode: OneHandMode
     @Published var themeId: LinceThemeId
 
     @Published var personalContextCount: Int = 0
+    @Published var dislikedWords: [String] = []
     @Published var customDictEntries: [CustomDictEntry] = []
     @Published var hasPendingCustomDictDeploy: Bool = false
 
@@ -37,11 +43,13 @@ final class LinceAppViewModel: ObservableObject {
         let settings = LinceSettingsStore(defaults: store.sharedDefaults)
         self.settings = settings
         self.personalStore = PersonalContextPreferenceStore(storageURL: store.personalContextPairsURL)
+        self.dislikedStore = DislikedCandidatesStore(storageURL: store.dislikedCandidatesURL)
         self.backupManager = BackupManager(store: store, settings: settings)
         self.customDictManager = CustomDictionaryManager(store: store)
 
         self.activeSchemaId = settings.activeSchemaId
         self.autocorrectionEnabled = settings.autocorrectionEnabled
+        self.autocorrectionStrength = settings.autocorrectionStrength
         self.doublePinyinPreedit = settings.doublePinyinPreedit
         self.doublePinyinKeyHints = settings.doublePinyinKeyHints
         self.predictionEnabled = settings.predictionEnabled
@@ -49,6 +57,9 @@ final class LinceAppViewModel: ObservableObject {
         self.traditionalChinese = settings.traditionalChinese
         self.hapticFeedbackEnabled = settings.hapticFeedbackEnabled
         self.swipeTypingEnabled = settings.swipeTypingEnabled
+        self.numberRowEnabled = settings.numberRowEnabled
+        self.keyboardHeightPreset = settings.keyboardHeightPreset
+        self.oneHandMode = settings.oneHandMode
         self.themeId = settings.themeId
 
         refreshStatus()
@@ -58,6 +69,7 @@ final class LinceAppViewModel: ObservableObject {
         isDeployed = store.isDeployed
         isKeyboardEnabled = Self.checkKeyboardEnabled()
         personalContextCount = personalStore.entryCount()
+        dislikedWords = dislikedStore.allWords()
         customDictEntries = customDictManager.loadEntries()
         hasPendingCustomDictDeploy = LinceBundleInstaller(store: store).hasPendingCustomPhraseChanges()
     }
@@ -160,6 +172,13 @@ final class LinceAppViewModel: ObservableObject {
     func setAutocorrection(_ value: Bool) {
         autocorrectionEnabled = value
         settings.autocorrectionEnabled = value
+        autocorrectionStrength = settings.autocorrectionStrength
+    }
+
+    func setAutocorrectionStrength(_ strength: AutocorrectionStrength) {
+        autocorrectionStrength = strength
+        settings.autocorrectionStrength = strength
+        autocorrectionEnabled = settings.autocorrectionEnabled
     }
 
     func setDoublePinyinPreedit(_ value: Bool) {
@@ -197,6 +216,21 @@ final class LinceAppViewModel: ObservableObject {
         settings.swipeTypingEnabled = value
     }
 
+    func setNumberRow(_ value: Bool) {
+        numberRowEnabled = value
+        settings.numberRowEnabled = value
+    }
+
+    func setKeyboardHeight(_ preset: KeyboardHeightPreset) {
+        keyboardHeightPreset = preset
+        settings.keyboardHeightPreset = preset
+    }
+
+    func setOneHandMode(_ mode: OneHandMode) {
+        oneHandMode = mode
+        settings.oneHandMode = mode
+    }
+
     func selectTheme(_ theme: LinceThemeId) {
         themeId = theme
         settings.themeId = theme
@@ -205,6 +239,22 @@ final class LinceAppViewModel: ObservableObject {
     func clearPersonalContext() {
         personalStore.clear()
         refreshStatus()
+    }
+
+    func removeDislikedWord(_ word: String) {
+        dislikedStore.remove(word)
+        refreshStatus()
+    }
+
+    func clearDislikedWords() {
+        dislikedStore.clear()
+        refreshStatus()
+    }
+
+    func previewCustomDictionaryImport(from url: URL) throws -> CustomDictConflictPreview {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        return try customDictManager.previewImport(from: url)
     }
 
     // MARK: - Custom Dictionary
@@ -231,27 +281,39 @@ final class LinceAppViewModel: ObservableObject {
         try customDictManager.writeTemplateFile(format: format)
     }
 
-    func exportBackup() throws -> URL {
-        let backend = DirectRimeBackend(store: store)
-        if store.isDeployed {
-            try? backend.start(fullCheck: false, minLogLevel: 2)
-        }
-        defer { backend.stop() }
-        return try backupManager.exportBackup(using: store.isDeployed ? backend : nil)
+    func exportBackupAsync(password: String? = nil) async throws -> URL {
+        let storeRef = self.store
+        let managerRef = self.backupManager
+        return try await Task.detached(priority: .userInitiated) {
+            let backend = DirectRimeBackend(store: storeRef)
+            let deployed = storeRef.isDeployed
+            if deployed {
+                try? backend.start(fullCheck: false, minLogLevel: 2)
+            }
+            defer { backend.stop() }
+            return try managerRef.exportBackup(using: deployed ? backend : nil, password: password)
+        }.value
     }
 
-    func importBackup(from url: URL) throws -> BackupImportResult {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let backend = DirectRimeBackend(store: store)
-        if store.isDeployed {
-            try? backend.start(fullCheck: false, minLogLevel: 2)
-        }
-        defer { backend.stop() }
-        let result = try backupManager.importBackup(from: url, using: store.isDeployed ? backend : nil)
-        // Reload settings into published state
+    func importBackupAsync(from url: URL, password: String? = nil) async throws -> BackupImportResult {
+        let storeRef = self.store
+        let managerRef = self.backupManager
+        let result = try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let backend = DirectRimeBackend(store: storeRef)
+            let deployed = storeRef.isDeployed
+            if deployed {
+                try? backend.start(fullCheck: false, minLogLevel: 2)
+            }
+            defer { backend.stop() }
+            return try managerRef.importBackup(from: url, using: deployed ? backend : nil, password: password)
+        }.value
+
+        // Reload restored settings into @MainActor published state
         activeSchemaId = settings.activeSchemaId
         autocorrectionEnabled = settings.autocorrectionEnabled
+        autocorrectionStrength = settings.autocorrectionStrength
         doublePinyinPreedit = settings.doublePinyinPreedit
         doublePinyinKeyHints = settings.doublePinyinKeyHints
         predictionEnabled = settings.predictionEnabled
@@ -259,6 +321,9 @@ final class LinceAppViewModel: ObservableObject {
         traditionalChinese = settings.traditionalChinese
         hapticFeedbackEnabled = settings.hapticFeedbackEnabled
         swipeTypingEnabled = settings.swipeTypingEnabled
+        numberRowEnabled = settings.numberRowEnabled
+        keyboardHeightPreset = settings.keyboardHeightPreset
+        oneHandMode = settings.oneHandMode
         themeId = settings.themeId
         refreshStatus()
         return result

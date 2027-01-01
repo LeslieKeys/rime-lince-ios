@@ -70,24 +70,30 @@ public enum PinyinCorrection {
     public static let relaxedProbeCap = 4.5
     public static let extraOver2Limit = 16
 
-    public static func encodePayload(_ variants: [Variant], schema: String = "lince", raw: String = "") -> String {
-        guard !variants.isEmpty else { return "" }
+    public static func encodePayload(
+        _ variants: [Variant],
+        schema: String = "lince",
+        raw: String = "",
+        strength: AutocorrectionStrength = .standard
+    ) -> String {
+        guard !variants.isEmpty, strength != .off else { return "" }
         if schema != "lince" {
             return variants.map { String(format: "%@\t%.4f", $0.input, $0.editCost) }.joined(separator: "\n")
         }
-        let relaxed = !raw.isEmpty && raw.count >= relaxedMinLength && !isFullySegmentable(raw)
+        let activeBaseCap = strength.baseProbeCap
+        let relaxed = strength != .conservative && !raw.isEmpty && raw.count >= relaxedMinLength && !isFullySegmentable(raw)
         let filtered: [Variant]
         if !relaxed {
-            filtered = Array(variants.filter { $0.editCost <= baseProbeCap }.prefix(maxFullPinyinVariants))
+            filtered = Array(variants.filter { $0.editCost <= activeBaseCap }.prefix(maxFullPinyinVariants))
         } else {
             let expensive = variants.enumerated()
-                .filter { $0.element.editCost > baseProbeCap && $0.element.editCost <= relaxedProbeCap }
+                .filter { $0.element.editCost > activeBaseCap && $0.element.editCost <= relaxedProbeCap }
                 .sorted { ($0.element.editCost, $0.offset) < ($1.element.editCost, $1.offset) }
                 .prefix(extraOver2Limit)
                 .map(\.offset)
             let selectedSet = Set(expensive)
             filtered = variants.enumerated()
-                .filter { $0.element.editCost <= baseProbeCap || selectedSet.contains($0.offset) }
+                .filter { $0.element.editCost <= activeBaseCap || selectedSet.contains($0.offset) }
                 .map(\.element)
         }
         guard !filtered.isEmpty else { return "" }

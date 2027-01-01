@@ -38,7 +38,17 @@ public enum CustomDictTemplateFormat: String, CaseIterable, Identifiable, Sendab
 
 public enum CustomDictImportMode: String, CaseIterable, Sendable {
     case merge
+    case skipDuplicates
     case replace
+}
+
+public struct CustomDictConflictPreview: Equatable, Sendable {
+    public let newCount: Int
+    public let duplicateCount: Int
+    public let overrideCount: Int
+    public let malformedCount: Int
+    public let abnormalWeightCount: Int
+    public let totalIncoming: Int
 }
 
 public struct CustomDictImportResult: Equatable, Sendable {
@@ -106,6 +116,44 @@ public final class CustomDictionaryManager: Sendable {
         try saveEntries(current)
     }
 
+    /// Analyzes an incoming dictionary file against existing entries before importing.
+    public func previewImport(from url: URL) throws -> CustomDictConflictPreview {
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else {
+            throw CustomDictError.unreadableFile
+        }
+        let parsed = Self.parse(text: raw)
+        let existing = loadEntries()
+        var existingByKey: [String: CustomDictEntry] = [:]
+        for e in existing { existingByKey[e.id] = e }
+
+        var newCount = 0
+        var duplicateCount = 0
+        var overrideCount = 0
+        var abnormalWeightCount = 0
+        for item in parsed.entries {
+            if let w = item.weight, (w < 0 || w > 100_000) {
+                abnormalWeightCount += 1
+            }
+            if let old = existingByKey[item.id] {
+                if old.weight == item.weight {
+                    duplicateCount += 1
+                } else {
+                    overrideCount += 1
+                }
+            } else {
+                newCount += 1
+            }
+        }
+        return CustomDictConflictPreview(
+            newCount: newCount,
+            duplicateCount: duplicateCount,
+            overrideCount: overrideCount,
+            malformedCount: parsed.skipped,
+            abnormalWeightCount: abnormalWeightCount,
+            totalIncoming: parsed.entries.count
+        )
+    }
+
     /// Imports entries from a `.txt`, `.tsv`, or `.dict.yaml` file into `custom_phrase.txt`.
     @discardableResult
     public func importFile(from url: URL, mode: CustomDictImportMode = .merge) throws -> CustomDictImportResult {
@@ -130,7 +178,9 @@ public final class CustomDictionaryManager: Sendable {
         }
         for incoming in parsed.entries {
             if let existingIdx = indexByKey[incoming.id] {
-                finalEntries[existingIdx] = incoming
+                if mode != .skipDuplicates {
+                    finalEntries[existingIdx] = incoming
+                }
             } else {
                 indexByKey[incoming.id] = finalEntries.count
                 finalEntries.append(incoming)

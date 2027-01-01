@@ -34,6 +34,7 @@ public final class AppGroupStore: @unchecked Sendable {
     public var backupsDirURL: URL { rootURL.appendingPathComponent("backups", isDirectory: true) }
     public var correctionPriorURL: URL { userDataURL.appendingPathComponent("lince-correction-prior.bin") }
     public var customPhraseURL: URL { userDataURL.appendingPathComponent("custom_phrase.txt") }
+    public var dislikedCandidatesURL: URL { personalContextDirURL.appendingPathComponent("disliked-candidates.json") }
 
     public var sharedDefaults: UserDefaults {
         UserDefaults(suiteName: LinceConstants.appGroupId) ?? .standard

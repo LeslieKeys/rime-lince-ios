@@ -43,38 +43,49 @@ struct KeyboardRootView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 4)
+            HStack(spacing: 0) {
+                if viewModel.oneHandMode == .right {
+                    OneHandSideRail(viewModel: viewModel, palette: palette, isLeftSide: true)
+                }
 
-                CandidateOrQuickPunctBarView(viewModel: viewModel, palette: palette)
-                    .frame(height: 46)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 4)
 
-                ZStack {
-                    switch viewModel.panelMode {
-                    case .letters:
-                        LettersKeyboardView(viewModel: viewModel, palette: palette)
-                    case .numbersSymbols:
-                        SymbolsKeyboardView(viewModel: viewModel, palette: palette)
-                    case .emoji:
-                        EmojiKeyboardView(viewModel: viewModel, palette: palette)
-                    }
+                    CandidateOrQuickPunctBarView(viewModel: viewModel, palette: palette)
+                        .frame(height: 46)
 
-                    if viewModel.isExpandedCandidates {
-                        ExpandedCandidateDrawer(viewModel: viewModel, palette: palette)
-                            .transition(
-                                .asymmetric(
-                                    insertion: .move(edge: .top).combined(with: .opacity),
-                                    removal: .move(edge: .top).combined(with: .opacity)
+                    ZStack {
+                        switch viewModel.panelMode {
+                        case .letters:
+                            LettersKeyboardView(viewModel: viewModel, palette: palette)
+                        case .numbersSymbols:
+                            SymbolsKeyboardView(viewModel: viewModel, palette: palette)
+                        case .emoji:
+                            EmojiKeyboardView(viewModel: viewModel, palette: palette)
+                        }
+
+                        if viewModel.isExpandedCandidates {
+                            ExpandedCandidateDrawer(viewModel: viewModel, palette: palette)
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .move(edge: .top).combined(with: .opacity),
+                                        removal: .move(edge: .top).combined(with: .opacity)
+                                    )
                                 )
-                            )
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: viewModel.keysAreaHeight)
+                    .clipped()
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 212)
-                .clipped()
+
+                if viewModel.oneHandMode == .left {
+                    OneHandSideRail(viewModel: viewModel, palette: palette, isLeftSide: false)
+                }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: KeyboardViewController.totalKeyboardHeight, alignment: .bottom)
+            .frame(height: viewModel.totalKeyboardHeight, alignment: .bottom)
             .background {
                 if !palette.usesSystemGlassBackground {
                     roundedContainerShape.fill(palette.background)
@@ -87,6 +98,44 @@ struct KeyboardRootView: View {
         }
         .clipShape(roundedContainerShape)
         .animation(.spring(response: 0.24, dampingFraction: 0.88), value: viewModel.isExpandedCandidates)
+        .animation(.spring(response: 0.25, dampingFraction: 0.88), value: viewModel.oneHandMode)
+    }
+}
+
+private struct OneHandSideRail: View {
+    @ObservedObject var viewModel: KeyboardViewModel
+    let palette: KeyboardThemePalette
+    let isLeftSide: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Button {
+                viewModel.setOneHandMode(isLeftSide ? .left : .right)
+            } label: {
+                Image(systemName: isLeftSide ? "chevron.left.2" : "chevron.right.2")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.keyText)
+                    .frame(width: 44, height: 44)
+                    .background(palette.specialKeyBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                viewModel.setOneHandMode(.off)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.keyText)
+                    .frame(width: 44, height: 44)
+                    .background(palette.specialKeyBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .frame(width: 58)
+        .frame(maxHeight: .infinity)
+        .allowsHitTesting(!viewModel.isSwipingActive)
     }
 }
 
@@ -101,12 +150,34 @@ private struct CandidateOrQuickPunctBarView: View {
     var body: some View {
         let pres = viewModel.presentation
         HStack(spacing: 0) {
-            if !pres.candidates.isEmpty {
+            if let toast = viewModel.transientToast {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(palette.accent)
+                    Text(toast)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.keyText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if viewModel.isEngineLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                    Text("正在加载输入引擎…")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.hintText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !pres.candidates.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(Array(pres.candidates.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(pres.candidates) { item in
                             Button {
-                                viewModel.selectCandidate(at: idx)
+                                viewModel.selectCandidate(
+                                    item,
+                                    generation: pres.snapshot.generation,
+                                    revision: pres.snapshot.revision
+                                )
                             } label: {
                                 Text(item.text)
                                     .font(.system(size: 20, weight: item.isHighlighted ? .medium : .regular))
@@ -132,6 +203,23 @@ private struct CandidateOrQuickPunctBarView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    viewModel.deleteCandidate(globalIndex: item.globalIndex)
+                                } label: {
+                                    Label("删除该词频", systemImage: "trash")
+                                }
+                                Button {
+                                    viewModel.addCandidateToCustomDictionary(word: item.text)
+                                } label: {
+                                    Label("加入自定义词库", systemImage: "plus.circle")
+                                }
+                                Button(role: .destructive) {
+                                    viewModel.dislikeCandidate(word: item.text)
+                                } label: {
+                                    Label("不再推荐此词", systemImage: "hand.thumbsdown")
+                                }
+                            }
                         }
                     }
                     .padding(.leading, 10)
@@ -167,6 +255,24 @@ private struct CandidateOrQuickPunctBarView: View {
                 }
             } else {
                 HStack(spacing: 0) {
+                    Button {
+                        viewModel.toggleManualPrivacyMode()
+                    } label: {
+                        Image(systemName: viewModel.isManualPrivacyMode ? "lock.shield.fill" : "lock.shield")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(viewModel.isManualPrivacyMode ? .orange : palette.hintText)
+                            .frame(width: 36, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if viewModel.isManualPrivacyMode {
+                        Text("隐私")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.trailing, 4)
+                    }
+
                     ForEach(quickPuncts, id: \.self) { sym in
                         Button {
                             viewModel.tapSymbol(sym)
@@ -179,7 +285,7 @@ private struct CandidateOrQuickPunctBarView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -657,6 +763,7 @@ private struct InstantTouchKey: UIViewRepresentable {
 
 private final class QWERTYTouchCanvasView: UIView {
     enum KeyKind: Equatable {
+        case digit(String)
         case letter(String)
         case shift
         case delete
@@ -716,23 +823,28 @@ private final class QWERTYTouchCanvasView: UIView {
         }
     }
 
+    var onDigit: ((String) -> Void)?
     var onLetter: ((String) -> Void)?
     var onShift: (() -> Void)?
     var onDelete: (() -> Void)?
-    var onSwipeCompleted: (([CGPoint], [String: CGPoint], CGFloat) -> Void)?
+    var onSwipeActiveChanged: ((Bool) -> Void)?
+    /// Parameters: `(points, keyCenters, keyWidth, needsUndoLeadingTap)`.
+    var onSwipeCompleted: (([CGPoint], [String: CGPoint], CGFloat, Bool) -> Void)?
 
+    private let digitsRow = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
     private let row1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
     private let row2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
     private let row3 = ["z", "x", "c", "v", "b", "n", "m"]
 
     private var nodes: [KeyNode] = []
+    private var showNumberRow: Bool = false
     private var letterKeyWidth: CGFloat = 32
     private var touchToNodeIndex: [ObjectIdentifier: Int] = [:]
     private var pressedCounts: [Int: Int] = [:]
     private var deleteDelayItem: DispatchWorkItem?
     private var deleteRepeatTimer: Timer?
-    private var lastFiredKeyIndex: Int = -1
-    private var lastFiredTime: CFTimeInterval = 0
+    private var deleteHoldStartTime: CFTimeInterval = 0
+    private var lastDeleteRepeatInterval: CFTimeInterval = 0.10
 
     // Swipe / Glide typing state
     private let swipeTrailLayer = CAShapeLayer()
@@ -741,7 +853,15 @@ private final class QWERTYTouchCanvasView: UIView {
     private var swipeTotalDistance: CGFloat = 0
     private var swipeVisitedKeys = Set<Int>()
     private var swipeDidEngage = false
+    private var swipeDidCommitLeadingTap = false
     private var swipeEnabled = true
+    private var trailUpdateScheduled = false
+    private var postSwipeNonLetterCooldownUntil: CFTimeInterval = 0
+
+    // Deferred first-key commit (55ms): prevents premature Rime input + backspace undo when swiping
+    private var pendingFirstKeyTouchId: ObjectIdentifier?
+    private var pendingFirstKeyLetter: String?
+    private var pendingFirstKeyWorkItem: DispatchWorkItem?
 
     // Cached visual state to avoid redundant UIKit work on every SwiftUI candidate update
     private var lastIsUpper: Bool?
@@ -758,6 +878,7 @@ private final class QWERTYTouchCanvasView: UIView {
         isMultipleTouchEnabled = true
         isExclusiveTouch = false
 
+        for d in digitsRow { nodes.append(KeyNode(kind: .digit(d))) }
         for k in row1 { nodes.append(KeyNode(kind: .letter(k))) }
         for k in row2 { nodes.append(KeyNode(kind: .letter(k))) }
         nodes.append(KeyNode(kind: .shift))
@@ -784,6 +905,7 @@ private final class QWERTYTouchCanvasView: UIView {
 
     deinit {
         cancelDeleteRepeat()
+        cancelPendingFirstKey()
     }
 
     override func layoutSubviews() {
@@ -796,7 +918,9 @@ private final class QWERTYTouchCanvasView: UIView {
         let topPad: CGFloat = 6
         let botPad: CGFloat = 3.5
 
-        let rowH = max(24, (bounds.height - topPad - botPad - gapV * 2) / 3)
+        let numberRowH: CGFloat = showNumberRow ? 32 : 0
+        let numberRowTotalH: CGFloat = showNumberRow ? (numberRowH + gapV) : 0
+        let rowH = max(24, (bounds.height - topPad - botPad - numberRowTotalH - gapV * 2) / 3)
         // Exact uniform width for all 26 letter keys across Rows 1, 2, and 3
         let letterW = max(20, (bounds.width - outerH * 2 - gapH * 9) / 10)
         self.letterKeyWidth = letterW
@@ -804,8 +928,21 @@ private final class QWERTYTouchCanvasView: UIView {
 
         var idx = 0
 
+        // Optional Number Row (0...9)
+        for col in 0..<10 {
+            if showNumberRow {
+                let x = outerH + CGFloat(col) * (letterW + gapH)
+                nodes[idx].capView.isHidden = false
+                setNodeFrame(idx, CGRect(x: x, y: topPad, width: letterW, height: numberRowH))
+            } else {
+                nodes[idx].capView.isHidden = true
+                nodes[idx].frame = .zero
+            }
+            idx += 1
+        }
+
         // Row 1 (10 uniform keys)
-        let y1 = topPad
+        let y1 = topPad + numberRowTotalH
         for col in 0..<10 {
             let x = outerH + CGFloat(col) * (letterW + gapH)
             setNodeFrame(idx, CGRect(x: x, y: y1, width: letterW, height: rowH))
@@ -856,6 +993,7 @@ private final class QWERTYTouchCanvasView: UIView {
         shiftState: ShiftState,
         isAsciiMode: Bool,
         showHints: Bool,
+        showNumberRow: Bool,
         swipeEnabled: Bool,
         schemaId: String,
         preeditTail: String,
@@ -868,6 +1006,11 @@ private final class QWERTYTouchCanvasView: UIView {
         hintText: UIColor,
         shadowColor: UIColor
     ) {
+        let numberRowChanged = (self.showNumberRow != showNumberRow)
+        if numberRowChanged {
+            self.showNumberRow = showNumberRow
+            setNeedsLayout()
+        }
         self.isAsciiMode = isAsciiMode
         self.swipeEnabled = swipeEnabled
         self.preeditTail = preeditTail
@@ -875,7 +1018,8 @@ private final class QWERTYTouchCanvasView: UIView {
         swipeTrailLayer.shadowColor = accentBg.cgColor
 
         let isUpper = shiftState != .off
-        if lastIsUpper == isUpper &&
+        if !numberRowChanged &&
+           lastIsUpper == isUpper &&
            lastShiftState == shiftState &&
            lastShowHints == showHints &&
            lastSchemaId == schemaId &&
@@ -897,8 +1041,20 @@ private final class QWERTYTouchCanvasView: UIView {
         }()
 
         for node in nodes {
+            if case .digit = node.kind, !showNumberRow {
+                continue
+            }
             node.capView.layer.shadowColor = shadowColor.cgColor
             switch node.kind {
+            case .digit(let d):
+                node.capView.backgroundColor = keyBg
+                node.hintLabel.isHidden = true
+                node.titleLabel.text = d
+                node.titleLabel.font = .systemFont(ofSize: 17, weight: .regular)
+                node.titleLabel.textColor = keyText
+                node.titleLabel.isHidden = false
+                node.iconView.isHidden = true
+
             case .letter(let lower):
                 node.capView.backgroundColor = keyBg
                 let hint = showHints ? DoublePinyinHints.hint(for: lower, schema: schemaId) : nil
@@ -942,17 +1098,27 @@ private final class QWERTYTouchCanvasView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let now = CACurrentMediaTime()
         for touch in touches {
+            // While an active swipe is in progress, completely ignore stray palm/edge/second-finger
+            // touches so they can never accidentally trigger Shift, Delete, Digits, or stray letters.
+            if swipeDidEngage { continue }
+
+            let touchId = ObjectIdentifier(touch)
+            // Per-UITouch deduplication only (never drop fast intentional same-key double taps)
+            guard touchToNodeIndex[touchId] == nil else { continue }
             let pt = touch.location(in: self)
             guard let idx = resolveKeyIndex(at: pt) else { continue }
 
-            // Micro-bounce debounce (rejects accidental hardware bounce on the exact same key < 18ms)
-            if idx == lastFiredKeyIndex && (now - lastFiredTime) < 0.018 {
-                continue
+            // Right after lifting off from a swipe (85ms cooldown), reject accidental edge grazes
+            // on non-letter functional keys (Shift / Delete / Number Row) while keeping letters instant.
+            if now < postSwipeNonLetterCooldownUntil {
+                switch nodes[idx].kind {
+                case .digit, .shift, .delete:
+                    continue
+                case .letter:
+                    break
+                }
             }
-            lastFiredKeyIndex = idx
-            lastFiredTime = now
 
-            let touchId = ObjectIdentifier(touch)
             touchToNodeIndex[touchId] = idx
             let prevCount = pressedCounts[idx, default: 0]
             pressedCounts[idx] = prevCount + 1
@@ -961,25 +1127,38 @@ private final class QWERTYTouchCanvasView: UIView {
             }
 
             switch nodes[idx].kind {
+            case .digit(let d):
+                flushPendingFirstKeyIfNeeded()
+                resetSwipeState()
+                onDigit?(d)
             case .letter(let lower):
                 // Track single-finger letter touches as potential swipe/glide strokes
+                // with a 55ms deferred first-key commit so swipes never trigger a premature
+                // Rime keystroke + marked-text flicker + backspace undo.
                 if swipeEnabled && !isAsciiMode && touchToNodeIndex.count == 1 && swipeTouchId == nil {
                     swipeTouchId = touchId
                     swipePoints = [pt]
                     swipeTotalDistance = 0
                     swipeVisitedKeys = [idx]
                     swipeDidEngage = false
+                    swipeDidCommitLeadingTap = false
                     clearSwipeTrail(animated: false)
-                } else if !swipeDidEngage {
-                    // Second finger touched down -> normal two-thumb fast typing, not a swipe
+                    schedulePendingFirstKey(touchId: touchId, letter: lower)
+                } else {
+                    // Second finger touched down before swipe engaged -> normal two-thumb fast typing:
+                    // immediately flush pending first key in strict order, then cancel swipe.
+                    flushPendingFirstKeyIfNeeded()
                     resetSwipeState()
+                    clearSwipeTrail(animated: false)
+                    onLetter?(lower)
                 }
-                onLetter?(lower)
             case .shift:
-                if !swipeDidEngage { resetSwipeState() }
+                flushPendingFirstKeyIfNeeded()
+                resetSwipeState()
                 onShift?()
             case .delete:
-                if !swipeDidEngage { resetSwipeState() }
+                flushPendingFirstKeyIfNeeded()
+                resetSwipeState()
                 onDelete?()
                 if prevCount == 0 {
                     scheduleDeleteRepeat()
@@ -990,29 +1169,39 @@ private final class QWERTYTouchCanvasView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard swipeEnabled, !isAsciiMode, let activeSwipeId = swipeTouchId else { return }
+        let engageThreshold = min(22, max(15, letterKeyWidth * 0.48))
+        var appendedAny = false
         for touch in touches where ObjectIdentifier(touch) == activeSwipeId {
-            let pt = touch.location(in: self)
-            guard let last = swipePoints.last else { continue }
-            let seg = hypot(pt.x - last.x, pt.y - last.y)
-            guard seg >= 3.0 else { continue }
+            // Consume all coalesced 120Hz touch samples so fast swipe corners are captured precisely
+            let samples = event?.coalescedTouches(for: touch) ?? [touch]
+            for sample in samples {
+                let pt = sample.location(in: self)
+                guard let last = swipePoints.last else { continue }
+                let seg = hypot(pt.x - last.x, pt.y - last.y)
+                guard seg >= 1.2 else { continue }
 
-            swipePoints.append(pt)
-            swipeTotalDistance += seg
-            if let idx = resolveKeyIndex(at: pt), case .letter = nodes[idx].kind {
-                swipeVisitedKeys.insert(idx)
-            }
+                swipePoints.append(pt)
+                swipeTotalDistance += seg
+                appendedAny = true
+                if let idx = resolveLetterCoreForSwipe(at: pt) {
+                    swipeVisitedKeys.insert(idx)
+                }
 
-            if !swipeDidEngage && swipeTotalDistance >= 20 && swipeVisitedKeys.count >= 2 {
-                swipeDidEngage = true
-                // Release starting key highlight once glide trail takes over
-                if let startIdx = touchToNodeIndex[activeSwipeId] {
-                    setNodePressed(startIdx, pressed: false)
+                if !swipeDidEngage && swipeTotalDistance >= engageThreshold && swipeVisitedKeys.count >= 2 {
+                    swipeDidEngage = true
+                    onSwipeActiveChanged?(true)
+                    // Cancel deferred first key so it never enters Rime!
+                    cancelPendingFirstKey()
+                    // Release starting key highlight once glide trail takes over
+                    if let startIdx = touchToNodeIndex[activeSwipeId] {
+                        setNodePressed(startIdx, pressed: false)
+                    }
                 }
             }
+        }
 
-            if swipeDidEngage {
-                updateSwipeTrailPath()
-            }
+        if swipeDidEngage && appendedAny {
+            scheduleSwipeTrailUpdate()
         }
     }
 
@@ -1026,15 +1215,72 @@ private final class QWERTYTouchCanvasView: UIView {
         releaseTouches(touches)
     }
 
+    private func schedulePendingFirstKey(touchId: ObjectIdentifier, letter: String) {
+        cancelPendingFirstKey()
+        pendingFirstKeyTouchId = touchId
+        pendingFirstKeyLetter = letter
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.pendingFirstKeyTouchId == touchId,
+                  !self.swipeDidEngage else { return }
+            self.flushPendingFirstKeyIfNeeded()
+        }
+        pendingFirstKeyWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.055, execute: work)
+    }
+
+    private func flushPendingFirstKeyIfNeeded() {
+        pendingFirstKeyWorkItem?.cancel()
+        pendingFirstKeyWorkItem = nil
+        guard let letter = pendingFirstKeyLetter else { return }
+        let flushedTouchId = pendingFirstKeyTouchId
+        pendingFirstKeyTouchId = nil
+        pendingFirstKeyLetter = nil
+        if flushedTouchId == swipeTouchId {
+            swipeDidCommitLeadingTap = true
+        }
+        onLetter?(letter)
+    }
+
+    private func cancelPendingFirstKey() {
+        pendingFirstKeyWorkItem?.cancel()
+        pendingFirstKeyWorkItem = nil
+        pendingFirstKeyTouchId = nil
+        pendingFirstKeyLetter = nil
+    }
+
     private func finishSwipeIfNeeded(for touches: Set<UITouch>, cancelled: Bool) {
         guard let activeSwipeId = swipeTouchId else { return }
         for touch in touches where ObjectIdentifier(touch) == activeSwipeId {
             let engaged = swipeDidEngage
-            let points = swipePoints
+            let needsUndoLeadingTap = swipeDidCommitLeadingTap
+            var points = swipePoints
+
+            if !engaged {
+                // Normal tap lifted before 55ms -> fire deferred letter immediately
+                if cancelled {
+                    cancelPendingFirstKey()
+                } else {
+                    flushPendingFirstKeyIfNeeded()
+                }
+                resetSwipeState()
+                clearSwipeTrail(animated: false)
+                return
+            }
+
+            // Always capture the exact lift-off point so the final key is never clipped
+            if !cancelled {
+                postSwipeNonLetterCooldownUntil = CACurrentMediaTime() + 0.085
+                let endPt = touch.location(in: self)
+                if let last = points.last, hypot(endPt.x - last.x, endPt.y - last.y) >= 0.5 {
+                    points.append(endPt)
+                }
+            }
+            cancelPendingFirstKey()
             resetSwipeState()
             clearSwipeTrail(animated: true)
 
-            if engaged && !cancelled && points.count >= 3 {
+            if !cancelled && points.count >= 3 {
                 var centers: [String: CGPoint] = [:]
                 centers.reserveCapacity(26)
                 for node in nodes {
@@ -1042,17 +1288,47 @@ private final class QWERTYTouchCanvasView: UIView {
                         centers[ch] = CGPoint(x: node.frame.midX, y: node.frame.midY)
                     }
                 }
-                onSwipeCompleted?(points, centers, letterKeyWidth)
+                onSwipeCompleted?(points, centers, letterKeyWidth, needsUndoLeadingTap)
             }
         }
     }
 
+    /// Pure geometric letter-key core resolver used during swipe tracking: requires entering
+    /// the inner 88% of a letter keycap so slightly sloppy single taps grazing a gap do not
+    /// prematurely engage swipe mode.
+    private func resolveLetterCoreForSwipe(at point: CGPoint) -> Int? {
+        for (idx, node) in nodes.enumerated() where !node.capView.isHidden && !node.frame.isEmpty {
+            guard case .letter = node.kind else { continue }
+            let core = node.frame.insetBy(dx: node.frame.width * 0.06, dy: node.frame.height * 0.06)
+            if core.contains(point) { return idx }
+        }
+        return nil
+    }
+
     private func resetSwipeState() {
+        let wasEngaged = swipeDidEngage
         swipeTouchId = nil
         swipePoints.removeAll(keepingCapacity: true)
         swipeTotalDistance = 0
         swipeVisitedKeys.removeAll(keepingCapacity: true)
         swipeDidEngage = false
+        swipeDidCommitLeadingTap = false
+        trailUpdateScheduled = false
+        if wasEngaged {
+            onSwipeActiveChanged?(false)
+        }
+    }
+
+    /// Coalesces trail path rebuilds to at most once per main-runloop frame.
+    private func scheduleSwipeTrailUpdate() {
+        guard !trailUpdateScheduled else { return }
+        trailUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.trailUpdateScheduled = false
+            guard self.swipeDidEngage else { return }
+            self.updateSwipeTrailPath()
+        }
     }
 
     private func updateSwipeTrailPath() {
@@ -1117,7 +1393,7 @@ private final class QWERTYTouchCanvasView: UIView {
 
     private func resolveKeyIndex(at point: CGPoint) -> Int? {
         // Fast path: direct hit inside keycap core (inner 76%) has zero ambiguity
-        for (idx, node) in nodes.enumerated() {
+        for (idx, node) in nodes.enumerated() where !node.capView.isHidden && !node.frame.isEmpty {
             let insetX = node.frame.width * 0.12
             let insetY = node.frame.height * 0.12
             if node.frame.insetBy(dx: insetX, dy: insetY).contains(point) {
@@ -1130,7 +1406,7 @@ private final class QWERTYTouchCanvasView: UIView {
         let expectedNext = expectedNextPinyinLetters()
         var bestIdx: Int?
         var bestScore = CGFloat.greatestFiniteMagnitude
-        for (idx, node) in nodes.enumerated() {
+        for (idx, node) in nodes.enumerated() where !node.capView.isHidden && !node.frame.isEmpty {
             let r = node.frame
             let nearestX = max(r.minX, min(point.x, r.maxX))
             let nearestY = max(r.minY, min(point.y, r.maxY))
@@ -1147,7 +1423,8 @@ private final class QWERTYTouchCanvasView: UIView {
                 bestIdx = idx
             }
         }
-        return bestScore <= 36 ? bestIdx : nil
+        let maxHitDist = max(22, min(36, letterKeyWidth * 1.05))
+        return bestScore <= maxHitDist ? bestIdx : nil
     }
 
     /// Lightweight Pinyin continuation heuristic for ambiguous gap/edge taps.
@@ -1191,16 +1468,31 @@ private final class QWERTYTouchCanvasView: UIView {
         }
     }
 
+    /// 3-stage accelerating backspace repeat curve:
+    /// 0.35s initial delay -> 100ms (0-1s) -> 60ms (1-2s) -> 35ms (2s+)
     private func scheduleDeleteRepeat() {
         cancelDeleteRepeat()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
-                self?.onDelete?()
-            }
+            self.deleteHoldStartTime = CACurrentMediaTime()
+            self.startDeleteRepeatTimer(interval: 0.10)
         }
         deleteDelayItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func startDeleteRepeatTimer(interval: CFTimeInterval) {
+        deleteRepeatTimer?.invalidate()
+        lastDeleteRepeatInterval = interval
+        deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.onDelete?()
+            let elapsed = CACurrentMediaTime() - self.deleteHoldStartTime
+            let targetInterval: CFTimeInterval = elapsed >= 2.0 ? 0.035 : (elapsed >= 1.0 ? 0.060 : 0.10)
+            if abs(targetInterval - self.lastDeleteRepeatInterval) > 0.005 {
+                self.startDeleteRepeatTimer(interval: targetInterval)
+            }
+        }
     }
 
     private func cancelDeleteRepeat() {
@@ -1215,15 +1507,18 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
     let shiftState: ShiftState
     let isAsciiMode: Bool
     let showHints: Bool
+    let showNumberRow: Bool
     let swipeEnabled: Bool
     let schemaId: String
     let preeditTail: String
     let themeKey: String
     let palette: KeyboardThemePalette
+    let onDigit: (String) -> Void
     let onLetter: (String) -> Void
     let onShift: () -> Void
     let onDelete: () -> Void
-    let onSwipeCompleted: ([CGPoint], [String: CGPoint], CGFloat) -> Void
+    let onSwipeActiveChanged: (Bool) -> Void
+    let onSwipeCompleted: ([CGPoint], [String: CGPoint], CGFloat, Bool) -> Void
 
     func makeUIView(context: Context) -> QWERTYTouchCanvasView {
         let view = QWERTYTouchCanvasView()
@@ -1232,14 +1527,17 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: QWERTYTouchCanvasView, context: Context) {
+        uiView.onDigit = onDigit
         uiView.onLetter = onLetter
         uiView.onShift = onShift
         uiView.onDelete = onDelete
+        uiView.onSwipeActiveChanged = onSwipeActiveChanged
         uiView.onSwipeCompleted = onSwipeCompleted
         uiView.updateState(
             shiftState: shiftState,
             isAsciiMode: isAsciiMode,
             showHints: showHints,
+            showNumberRow: showNumberRow,
             swipeEnabled: swipeEnabled,
             schemaId: schemaId,
             preeditTail: preeditTail,
@@ -1267,27 +1565,34 @@ private struct LettersKeyboardView: View {
         let preedit = viewModel.presentation.preeditText
         let preeditTail = String(preedit.suffix(2))
         let themeKey = "\(viewModel.themeId.rawValue)-\(colorScheme == .dark ? "d" : "l")"
+        let bottomRowH: CGFloat = 54
+        let canvasH = max(140, viewModel.keysAreaHeight - bottomRowH)
 
         VStack(spacing: 0) {
-            // Rows 1–3: single uniform-size multi-touch UIKit canvas with algorithmic anti-mistouch + glide typing
+            // Rows 1–3 (+ optional top number row): single uniform-size multi-touch UIKit canvas
             UniformQWERTYTouchSurface(
                 shiftState: viewModel.shiftState,
                 isAsciiMode: viewModel.isAsciiMode,
                 showHints: showHints,
-                swipeEnabled: viewModel.swipeTypingEnabled,
+                showNumberRow: viewModel.numberRowEnabled,
+                swipeEnabled: viewModel.isSwipeEffectivelyEnabled,
                 schemaId: viewModel.activeSchemaId,
                 preeditTail: preeditTail,
                 themeKey: themeKey,
                 palette: palette,
+                onDigit: { viewModel.insertPlainText($0, commitComposition: true) },
                 onLetter: { viewModel.tapLetter($0) },
                 onShift: { viewModel.tapShift() },
                 onDelete: { viewModel.tapBackspace() },
-                onSwipeCompleted: { pts, centers, kw in
-                    viewModel.handleSwipe(points: pts, keyCenters: centers, keyWidth: kw)
+                onSwipeActiveChanged: { active in
+                    viewModel.setSwipingActive(active)
+                },
+                onSwipeCompleted: { pts, centers, kw, needsUndo in
+                    viewModel.handleSwipe(points: pts, keyCenters: centers, keyWidth: kw, undoLeadingTap: needsUndo)
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: 158)
+            .frame(height: canvasH)
             .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
 
             // Row 4 (Bottom: 123 | 中/英 | Emoji | [Globe] | Spacebar | 简/繁 | Return/Send)
@@ -1366,6 +1671,7 @@ private struct LettersKeyboardView: View {
                 .opacity(viewModel.isTrackpadMode ? 0.25 : 1.0)
             }
             .frame(height: 54)
+            .allowsHitTesting(!viewModel.isSwipingActive)
         }
     }
 }
@@ -1537,12 +1843,26 @@ private struct RepeatingDeleteButton: View {
     }
 }
 
-// MARK: - Apple-Style 2-Page Chinese Symbols Panel
+// MARK: - Apple-Style 3-Page Symbols Panel (Chinese / More / Code + Dynamic Date/Time)
 
 private struct SymbolsKeyboardView: View {
+    enum SymbolPage: Int, CaseIterable {
+        case standard = 0
+        case more = 1
+        case code = 2
+
+        var nextButtonTitle: String {
+            switch self {
+            case .standard: return "#+="
+            case .more: return "代码"
+            case .code: return "123"
+            }
+        }
+    }
+
     @ObservedObject var viewModel: KeyboardViewModel
     let palette: KeyboardThemePalette
-    @State private var isMoreSymbols = false
+    @State private var page: SymbolPage = .standard
 
     private let page1Row1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
     private let page1Row2 = ["-", "/", ":", ";", "(", ")", "¥", "@", "“", "”"]
@@ -1552,18 +1872,60 @@ private struct SymbolsKeyboardView: View {
     private let page2Row2 = ["_", "\\", "|", "~", "<", ">", "€", "£", "$", "·"]
     private let page2Row3 = ["。", "，", "、", "？", "！", "'"]
 
+    private let codeRow1 = ["_", "-", "/", "\\", "|", "=", "+", "*", "%", "#"]
+    private let codeRow2 = ["(", ")", "[", "]", "{", "}", "<", ">", "@", "`"]
+    private let codeRow3 = [";", ":", "'", "\"", "!", "?"]
+
     var body: some View {
-        let r1 = isMoreSymbols ? page2Row1 : page1Row1
-        let r2 = isMoreSymbols ? page2Row2 : page1Row2
-        let r3 = isMoreSymbols ? page2Row3 : page1Row3
+        let r1: [String] = {
+            switch page {
+            case .standard: return page1Row1
+            case .more: return page2Row1
+            case .code: return codeRow1
+            }
+        }()
+        let r2: [String] = {
+            switch page {
+            case .standard: return page1Row2
+            case .more: return page2Row2
+            case .code: return codeRow2
+            }
+        }()
+        let r3: [String] = {
+            switch page {
+            case .standard: return page1Row3
+            case .more: return page2Row3
+            case .code: return codeRow3
+            }
+        }()
 
         VStack(spacing: 0) {
+            // Dynamic offline date/time quick pills when on code/more page
+            if page != .standard {
+                HStack(spacing: 6) {
+                    ForEach(DynamicPhraseExpander.builtInTemplates()) { tpl in
+                        Button {
+                            viewModel.insertDynamicPhrase(trigger: tpl.trigger)
+                        } label: {
+                            Text(tpl.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.keyText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(palette.specialKeyBackground, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(height: 28)
+            }
+
             // Row 1
             HStack(spacing: 0) {
                 ForEach(r1, id: \.self) { sym in
                     InstantTouchKey(
                         title: sym,
-                        fontSize: 21,
+                        fontSize: 20,
                         fontWeight: .regular,
                         cornerRadius: 10,
                         backgroundColor: palette.keyBackground,
@@ -1580,7 +1942,7 @@ private struct SymbolsKeyboardView: View {
                 ForEach(r2, id: \.self) { sym in
                     InstantTouchKey(
                         title: sym,
-                        fontSize: 20,
+                        fontSize: 19,
                         fontWeight: .regular,
                         cornerRadius: 10,
                         backgroundColor: palette.keyBackground,
@@ -1592,21 +1954,22 @@ private struct SymbolsKeyboardView: View {
                 }
             }
 
-            // Row 3: #+= | 6 punctuation keys | Delete
+            // Row 3: cycle (#+= / 代码 / 123) | 6 punctuation keys | Delete
             HStack(spacing: 0) {
                 ActionKeyButton(
-                    title: isMoreSymbols ? "123" : "#+=",
+                    title: page.nextButtonTitle,
                     width: 48,
                     capInsets: UIEdgeInsets(top: 3.5, left: 4, bottom: 3.5, right: 2.5),
                     palette: palette
                 ) {
-                    isMoreSymbols.toggle()
+                    let nextRaw = (page.rawValue + 1) % SymbolPage.allCases.count
+                    page = SymbolPage(rawValue: nextRaw) ?? .standard
                 }
 
                 ForEach(r3, id: \.self) { sym in
                     InstantTouchKey(
                         title: sym,
-                        fontSize: 21,
+                        fontSize: 20,
                         fontWeight: .regular,
                         cornerRadius: 10,
                         backgroundColor: palette.keyBackground,

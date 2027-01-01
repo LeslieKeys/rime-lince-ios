@@ -110,22 +110,24 @@ struct InputCorrectionView: View {
     var body: some View {
         List {
             Section {
-                Toggle(isOn: Binding(
-                    get: { viewModel.autocorrectionEnabled },
-                    set: { viewModel.setAutocorrection($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("26 键整段自动纠错")
-                        Text("支持邻键误触、漏打、多打与相邻颠倒")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("26 键整段纠错强度")
+                        .font(.subheadline)
+                    Picker("纠错强度", selection: Binding(
+                        get: { viewModel.autocorrectionStrength },
+                        set: { viewModel.setAutocorrectionStrength($0) }
+                    )) {
+                        ForEach(AutocorrectionStrength.allCases) { level in
+                            Text(level.displayName).tag(level)
+                        }
                     }
+                    .pickerStyle(.segmented)
                 }
-                .tint(LinceBrand.primary)
+                .padding(.vertical, 2)
             } header: {
                 Text("智能纠错")
             } footer: {
-                Text("例如输入 mekiyou 时自动推荐「没有」。纠错候选会以虚线下划线标出，预编辑涉及纠正的字母显示斜体。")
+                Text("支持邻键误触、漏打、多打与相邻颠倒（如 mekiyou → 没有）。保守模式减少误纠，积极模式增强长坏串纠错。")
             }
 
             Section {
@@ -156,6 +158,55 @@ struct InputCorrectionView: View {
                 .tint(LinceBrand.primary)
             } header: {
                 Text("按键手感与滑行")
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { viewModel.numberRowEnabled },
+                    set: { viewModel.setNumberRow($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("顶部独立数字行")
+                        Text("在字母键上方常驻 1–0 数字行，适合数字与中文混输")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(LinceBrand.primary)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("键盘高度")
+                        .font(.subheadline)
+                    Picker("键盘高度", selection: Binding(
+                        get: { viewModel.keyboardHeightPreset },
+                        set: { viewModel.setKeyboardHeight($0) }
+                    )) {
+                        ForEach(KeyboardHeightPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("单手模式")
+                        .font(.subheadline)
+                    Picker("单手模式", selection: Binding(
+                        get: { viewModel.oneHandMode },
+                        set: { viewModel.setOneHandMode($0) }
+                    )) {
+                        ForEach(OneHandMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("键盘布局与尺寸")
+            } footer: {
+                Text("开启单手模式后，可在键盘侧边栏一键切换左右手或恢复全宽。")
             }
         }
         .listStyle(.insetGrouped)
@@ -209,6 +260,33 @@ struct IntelligenceView: View {
                 Text("个人上下文候选定序")
             } footer: {
                 Text("仅在普通非隐私全拼会话中，对同音等长候选按近期习惯做保守排序（上限 2000 条、30 天半衰期）。数据仅留存本机，不进入备份。")
+            }
+
+            Section {
+                if viewModel.dislikedWords.isEmpty {
+                    Text("暂无已屏蔽候选词（在键盘候选栏长按任意候选可选择「不再推荐此词」）")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(viewModel.dislikedWords, id: \.self) { word in
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button("恢复") {
+                                viewModel.removeDislikedWord(word)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(LinceBrand.primary)
+                        }
+                    }
+                    Button(role: .destructive) {
+                        viewModel.clearDislikedWords()
+                    } label: {
+                        Label("清空全部屏蔽词（\(viewModel.dislikedWords.count) 条）", systemImage: "trash")
+                    }
+                }
+            } header: {
+                Text("已屏蔽不推荐候选")
             }
         }
         .listStyle(.insetGrouped)
@@ -378,21 +456,43 @@ struct BackupSettingsView: View {
     @State private var backupMessage: String?
     @State private var exportedURL: URL?
     @State private var showImporter = false
+    @State private var backupPassword = ""
+    @State private var isBusy = false
 
     var body: some View {
         List {
             Section {
+                SecureField("可选：AES-GCM 加密/解密密码（留空则明文）", text: $backupPassword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(isBusy)
+
                 Button {
-                    do {
-                        let url = try viewModel.exportBackup()
-                        exportedURL = url
-                        backupMessage = "已导出：\(url.lastPathComponent)"
-                    } catch {
-                        backupMessage = "导出失败：\(error.localizedDescription)"
+                    let pwd = backupPassword.isEmpty ? nil : backupPassword
+                    isBusy = true
+                    backupMessage = "正在后台导出与同步用户词库…"
+                    Task {
+                        defer { isBusy = false }
+                        do {
+                            let url = try await viewModel.exportBackupAsync(password: pwd)
+                            exportedURL = url
+                            backupMessage = pwd == nil
+                                ? "已导出：\(url.lastPathComponent)"
+                                : "已加密导出 (AES-GCM)：\(url.lastPathComponent)"
+                        } catch {
+                            backupMessage = "导出失败：\(error.localizedDescription)"
+                        }
                     }
                 } label: {
-                    Label("导出设置与用户词库快照", systemImage: "square.and.arrow.up.on.square")
+                    HStack {
+                        Label(backupPassword.isEmpty ? "导出设置与用户词库快照" : "加密导出备份 (AES-GCM)", systemImage: backupPassword.isEmpty ? "square.and.arrow.up.on.square" : "lock.doc.fill")
+                        if isBusy {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
                 }
+                .disabled(isBusy)
 
                 if let exportedURL {
                     ShareLink(item: exportedURL) {
@@ -406,6 +506,7 @@ struct BackupSettingsView: View {
                 } label: {
                     Label("从备份文件恢复", systemImage: "square.and.arrow.down")
                 }
+                .disabled(isBusy)
 
                 if let msg = backupMessage {
                     Text(msg)
@@ -413,25 +514,31 @@ struct BackupSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("本地备份与迁移")
+                Text("本地备份与加密迁移")
             } footer: {
-                Text("仅备份应用设置、自定义短语与 *.userdb.txt 同步快照，不导出 Rime 方案二进制，跨版本升级更安全。")
+                Text("仅备份应用设置、自定义短语与 *.userdb.txt 同步快照，不导出 Rime 方案二进制；填写密码即可使用 AES-GCM 端到端本地加密，所有读写均在后台线程执行。")
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("备份与恢复")
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json, .data]) { result in
             switch result {
             case .success(let url):
-                do {
-                    let res = try viewModel.importBackup(from: url)
-                    if res.failedDicts.isEmpty {
-                        backupMessage = "恢复成功（已批量合并 \(res.restoredDictCount) 个用户词库快照并重新部署）"
-                    } else {
-                        backupMessage = "部分恢复：成功 \(res.restoredDictCount) 个，失败 \(res.failedDicts.count) 个（\(res.failedDicts.joined(separator: ", "))）"
+                let pwd = backupPassword.isEmpty ? nil : backupPassword
+                isBusy = true
+                backupMessage = "正在后台解密并恢复词库…"
+                Task {
+                    defer { isBusy = false }
+                    do {
+                        let res = try await viewModel.importBackupAsync(from: url, password: pwd)
+                        if res.failedDicts.isEmpty {
+                            backupMessage = "恢复成功（已批量合并 \(res.restoredDictCount) 个用户词库快照并重新部署）"
+                        } else {
+                            backupMessage = "部分恢复：成功 \(res.restoredDictCount) 个，失败 \(res.failedDicts.count) 个（\(res.failedDicts.joined(separator: ", "))）"
+                        }
+                    } catch {
+                        backupMessage = "恢复失败：\(error.localizedDescription)"
                     }
-                } catch {
-                    backupMessage = "恢复失败：\(error.localizedDescription)"
                 }
             case .failure(let error):
                 backupMessage = "选择文件失败：\(error.localizedDescription)"
@@ -475,8 +582,9 @@ struct CustomDictionaryView: View {
 
             Section {
                 Picker("导入方式", selection: $importMode) {
-                    Text("追加合并").tag(CustomDictImportMode.merge)
-                    Text("覆盖现有").tag(CustomDictImportMode.replace)
+                    Text("覆盖合并").tag(CustomDictImportMode.merge)
+                    Text("跳过重复").tag(CustomDictImportMode.skipDuplicates)
+                    Text("全部替换").tag(CustomDictImportMode.replace)
                 }
                 .pickerStyle(.segmented)
 
@@ -608,8 +716,9 @@ struct CustomDictionaryView: View {
             switch result {
             case .success(let url):
                 do {
+                    let preview = try viewModel.previewCustomDictionaryImport(from: url)
                     let res = try viewModel.importCustomDictionary(from: url, mode: importMode)
-                    statusMessage = "导入成功：新增/更新 \(res.importedCount) 条，当前共 \(res.totalCount) 条（正在自动部署…）"
+                    statusMessage = "导入完成：新增 \(preview.newCount) 条、重复 \(preview.duplicateCount) 条、覆盖 \(preview.overrideCount) 条、跳过格式错误 \(preview.malformedCount) 行（当前共 \(res.totalCount) 条，正在自动部署…）"
                     Task { await viewModel.runDeploy(force: false) }
                 } catch {
                     statusMessage = "导入失败：\(error.localizedDescription)"
@@ -982,5 +1091,175 @@ private struct OpenSourceLicensesView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("开源许可")
+    }
+}
+
+// MARK: - 输入诊断与性能测试页面
+
+struct DiagnosticsView: View {
+    @ObservedObject var viewModel: LinceAppViewModel
+    @State private var isRunning = false
+    @State private var reportLines: [(label: String, value: String, ok: Bool)] = []
+
+    var body: some View {
+        List {
+            Section("运行环境状态") {
+                DiagRow(label: "系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)", ok: true)
+                DiagRow(label: "设备形态", value: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", ok: true)
+                DiagRow(label: "App Group 容器", value: viewModel.store.isUsingAppGroupContainer ? "已连接" : "回退本地", ok: viewModel.store.isUsingAppGroupContainer)
+                DiagRow(label: "方案部署状态", value: viewModel.isDeployed ? "已部署" : "未部署", ok: viewModel.isDeployed)
+                DiagRow(label: "系统键盘启用", value: viewModel.isKeyboardEnabled ? "已开启" : "未开启", ok: viewModel.isKeyboardEnabled)
+                DiagRow(label: "当前输入方案", value: LinceSchemaId(rawValue: viewModel.activeSchemaId)?.displayName ?? viewModel.activeSchemaId, ok: true)
+                DiagRow(label: "键盘布局配置", value: "\(viewModel.keyboardHeightPreset.displayName) · \(viewModel.oneHandMode.displayName)\(viewModel.numberRowEnabled ? " · 数字行" : "")", ok: true)
+                DiagRow(label: "纠错强度", value: viewModel.autocorrectionStrength.displayName, ok: true)
+                DiagRow(label: "自定义词条数", value: "\(viewModel.customDictEntries.count) 条", ok: true)
+                DiagRow(label: "App 当前内存", value: String(format: "%.1f MB", Self.currentMemoryMB()), ok: true)
+            }
+
+            Section {
+                Button {
+                    Task { await runBenchmark() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isRunning {
+                            ProgressView()
+                                .padding(.trailing, 6)
+                            Text("正在运行端到端输入自检…")
+                        } else {
+                            Image(systemName: "play.fill")
+                            Text("运行端到端引擎与延迟自检")
+                                .fontWeight(.semibold)
+                        }
+                        Spacer()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.vertical, 6)
+                }
+                .disabled(isRunning || !viewModel.isDeployed)
+                .listRowBackground(viewModel.isDeployed ? LinceBrand.primary : Color.gray)
+            }
+
+            if !reportLines.isEmpty {
+                Section("自检与性能基准报告") {
+                    ForEach(Array(reportLines.enumerated()), id: \.offset) { _, row in
+                        DiagRow(label: row.label, value: row.value, ok: row.ok)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("输入诊断")
+    }
+
+    private func runBenchmark() async {
+        isRunning = true
+        reportLines = []
+        let storeRef = viewModel.store
+        let settingsRef = viewModel.settings
+        let lines: [(String, String, Bool)] = await Task.detached(priority: .userInitiated) {
+            var out: [(String, String, Bool)] = []
+            let backend = DirectRimeBackend(store: storeRef)
+            let tStart = CFAbsoluteTimeGetCurrent()
+            do {
+                try backend.start(fullCheck: false, minLogLevel: 2)
+                let startMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0
+                out.append(("引擎冷启动耗时", String(format: "%.1f ms", startMs), startMs < 500))
+
+                let session = LinceInputSession(backend: backend, settings: settingsRef)
+                backend.resetPerformanceMetrics()
+                _ = session.begin(program: "ios-diagnostics")
+
+                // 1. Direct processKey benchmark (24-key continuous typing)
+                let sample = "nihaoshijiewoxiangchifan"
+                var latencies: [Double] = []
+                var lastPres = RimePresentation.empty
+                for ch in sample {
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    lastPres = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+                    latencies.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+                }
+                let sorted = latencies.sorted()
+                let avg = latencies.reduce(0, +) / Double(max(1, latencies.count))
+                let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))]
+                let maxMs = sorted.last ?? 0
+                out.append(("直连 24 键平均耗时", String(format: "%.2f ms", avg), avg < 6.0))
+                out.append(("直连单键 P95 / 最大", String(format: "%.2f / %.2f ms", p95, maxMs), p95 < 10.0))
+                out.append(("首选候选输出", lastPres.candidates.first?.text ?? "无", !lastPres.candidates.isEmpty))
+
+                // 2. Real coalesced async burst pipeline benchmark (simulates fast typing)
+                _ = session.clearComposition()
+                backend.resetPerformanceMetrics()
+                let burst = "zhongguorenmin"
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let burstGroup = DispatchGroup()
+                    for ch in burst {
+                        let seq = backend.markNewInputEvent()
+                        let sym = Int32(ch.unicodeScalars.first!.value)
+                        burstGroup.enter()
+                        backend.enqueueAsync(kind: .input) {
+                            _ = session.processKeyCoalesced(sym: sym, mask: 0, expectedSeq: seq)
+                            burstGroup.leave()
+                        }
+                    }
+                    burstGroup.notify(queue: .global(qos: .userInitiated)) {
+                        continuation.resume()
+                    }
+                }
+                let perf = backend.performanceSnapshot()
+                out.append(("并发管线平均 / P95", String(format: "%.2f / %.2f ms", perf.avgKeyMs, perf.p95KeyMs), perf.p95KeyMs < 10.0))
+                out.append(("管线合并跳过 / 峰值队列", "\(perf.coalescedStaleCount) 次 / \(perf.maxQueueDepth)", true))
+
+                // Test autocorrection latency
+                _ = session.clearComposition()
+                for ch in "mekiyou" {
+                    _ = session.processKey(sym: Int32(ch.unicodeScalars.first!.value), runCorrection: false)
+                }
+                let tCorr = CFAbsoluteTimeGetCurrent()
+                let corrPres = session.runDeferredCorrection(
+                    expectedGeneration: session.currentPresentation.snapshot.generation,
+                    expectedRevision: session.currentPresentation.snapshot.revision
+                )
+                let corrMs = (CFAbsoluteTimeGetCurrent() - tCorr) * 1000.0
+                out.append(("整段纠错 (mekiyou)", "\(corrPres?.candidates.first?.text ?? "无") (\(String(format: "%.1f ms", corrMs)))", corrPres != nil))
+
+                session.end()
+                backend.stop()
+            } catch {
+                out.append(("引擎启动失败", error.localizedDescription, false))
+            }
+            return out
+        }.value
+
+        reportLines = lines
+        isRunning = false
+    }
+
+    private static func currentMemoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let kerr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kerr == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+}
+
+private struct DiagRow: View {
+    let label: String
+    let value: String
+    let ok: Bool
+
+    var body: some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value)
+                .font(.subheadline.monospaced())
+                .foregroundStyle(ok ? Color.secondary : Color.orange)
+        }
     }
 }

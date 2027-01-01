@@ -166,8 +166,10 @@ static void DRWriteEngineLog(RimeLogLevel level, const char *message) noexcept {
 }
 
 - (void)stop {
-    if (_engine) {
+    if (!_engine) return;
+    try {
         _engine->stop();
+    } catch (...) {
     }
 }
 
@@ -176,22 +178,37 @@ static void DRWriteEngineLog(RimeLogLevel level, const char *message) noexcept {
                          noLearning:(BOOL)noLearning
                     reuseAcrossApps:(BOOL)reuseAcrossApps
                          resetAscii:(BOOL)resetAscii {
-    auto snap = _engine->begin(generation, DRStdFromString(program), noLearning, reuseAcrossApps, resetAscii);
-    return [[DRSnapshot alloc] initWithNative:snap];
+    try {
+        auto snap = _engine->begin(generation, DRStdFromString(program), noLearning, reuseAcrossApps, resetAscii);
+        return [[DRSnapshot alloc] initWithNative:snap];
+    } catch (...) {
+        return [[DRSnapshot alloc] init];
+    }
 }
 
 - (DRSnapshot *)endWithGeneration:(int64_t)generation {
-    auto snap = _engine->end(generation);
-    return [[DRSnapshot alloc] initWithNative:snap];
+    try {
+        auto snap = _engine->end(generation);
+        return [[DRSnapshot alloc] initWithNative:snap];
+    } catch (...) {
+        return [[DRSnapshot alloc] init];
+    }
 }
 
 - (DRSnapshot *)beginSettings {
-    auto snap = _engine->beginSettings();
-    return [[DRSnapshot alloc] initWithNative:snap];
+    try {
+        auto snap = _engine->beginSettings();
+        return [[DRSnapshot alloc] initWithNative:snap];
+    } catch (...) {
+        return [[DRSnapshot alloc] init];
+    }
 }
 
 - (void)endSettings {
-    _engine->endSettings();
+    try {
+        _engine->endSettings();
+    } catch (...) {
+    }
 }
 
 - (DRSnapshot *)keyWithGeneration:(int64_t)generation
@@ -199,8 +216,12 @@ static void DRWriteEngineLog(RimeLogLevel level, const char *message) noexcept {
                              mask:(int32_t)mask
                           release:(BOOL)isRelease
                        statistics:(BOOL)statistics {
-    auto snap = _engine->key(generation, sym, mask, isRelease, statistics);
-    return [[DRSnapshot alloc] initWithNative:snap];
+    try {
+        auto snap = _engine->key(generation, sym, mask, isRelease, statistics);
+        return [[DRSnapshot alloc] initWithNative:snap];
+    } catch (...) {
+        return [[DRSnapshot alloc] init];
+    }
 }
 
 - (DRSnapshot *)actionWithGeneration:(int64_t)generation
@@ -209,91 +230,168 @@ static void DRWriteEngineLog(RimeLogLevel level, const char *message) noexcept {
                                index:(int32_t)index
                                value:(NSString *)value
                           statistics:(BOOL)statistics {
-    auto snap = _engine->action(generation, revision, static_cast<int>(action), index, DRStdFromString(value), statistics);
-    return [[DRSnapshot alloc] initWithNative:snap];
+    try {
+        auto snap = _engine->action(generation, revision, static_cast<int>(action), index, DRStdFromString(value), statistics);
+        return [[DRSnapshot alloc] initWithNative:snap];
+    } catch (...) {
+        return [[DRSnapshot alloc] init];
+    }
 }
 
 - (nullable DRRawInput *)rawInputWithGeneration:(int64_t)generation
                                        revision:(int64_t)revision {
-    auto raw = _engine->rawInput(generation, revision);
-    if (!raw.has_value()) return nil;
-    return [[DRRawInput alloc] initWithText:DRStringFromStd(raw->text) caret:raw->caret];
+    try {
+        auto raw = _engine->rawInput(generation, revision);
+        if (!raw.has_value()) return nil;
+        return [[DRRawInput alloc] initWithText:DRStringFromStd(raw->text) caret:raw->caret];
+    } catch (...) {
+        return nil;
+    }
 }
 
 - (BOOL)deploy {
-    return _engine->deploy();
+    try {
+        return _engine->deploy();
+    } catch (...) {
+        return NO;
+    }
 }
 
 - (BOOL)deploymentDegraded {
-    return _engine->deploymentDegraded();
+    try {
+        return _engine->deploymentDegraded();
+    } catch (...) {
+        return YES;
+    }
 }
 
 - (BOOL)deploymentSucceeded {
-    return _engine->deploymentSucceeded();
+    try {
+        return _engine->deploymentSucceeded();
+    } catch (...) {
+        return NO;
+    }
 }
 
 - (NSArray<NSString *> *)schemas {
-    return DRArrayFromStd(_engine->schemas());
+    try {
+        return DRArrayFromStd(_engine->schemas());
+    } catch (...) {
+        return @[];
+    }
 }
 
 - (NSArray<NSString *> *)schemaEntries {
-    return DRArrayFromStd(_engine->schemaEntries());
+    try {
+        return DRArrayFromStd(_engine->schemaEntries());
+    } catch (...) {
+        return @[];
+    }
 }
 
 - (NSArray<NSString *> *)options {
-    return DRArrayFromStd(_engine->options());
+    try {
+        return DRArrayFromStd(_engine->options());
+    } catch (...) {
+        return @[];
+    }
 }
 
 - (NSString *)currentSchema {
-    return DRStringFromStd(_engine->currentSchema());
+    try {
+        return DRStringFromStd(_engine->currentSchema());
+    } catch (...) {
+        return @"";
+    }
 }
 
 - (BOOL)selectSchemas:(NSArray<NSString *> *)schemaIds {
-    return _engine->selectSchemas(DRStdVectorFromArray(schemaIds));
+    try {
+        return _engine->selectSchemas(DRStdVectorFromArray(schemaIds));
+    } catch (...) {
+        return NO;
+    }
 }
 
 - (BOOL)sync {
-    return _engine->sync();
+    try {
+        return _engine->sync();
+    } catch (...) {
+        return NO;
+    }
 }
 
 - (BOOL)restoreUserDictionary:(NSString *)snapshotPath {
-    return _engine->restoreUserDictionary(DRStdFromString(snapshotPath));
+    try {
+        return _engine->restoreUserDictionary(DRStdFromString(snapshotPath));
+    } catch (...) {
+        return NO;
+    }
 }
 
 - (NSArray<NSString *> *)restoreUserDictionaries:(NSArray<NSString *> *)snapshotPaths {
-    return DRArrayFromStd(_engine->restoreUserDictionaries(DRStdVectorFromArray(snapshotPaths)));
+    try {
+        return DRArrayFromStd(_engine->restoreUserDictionaries(DRStdVectorFromArray(snapshotPaths)));
+    } catch (...) {
+        return snapshotPaths ?: @[];
+    }
 }
 
 - (NSString *)syncDir {
-    return DRStringFromStd(_engine->syncDir());
+    try {
+        return DRStringFromStd(_engine->syncDir());
+    } catch (...) {
+        return @"";
+    }
 }
 
 - (NSArray<NSString *> *)candidatesWithGeneration:(int64_t)generation
                                            offset:(int32_t)offset
                                             limit:(int32_t)limit {
-    return DRArrayFromStd(_engine->candidates(generation, offset, limit));
+    try {
+        return DRArrayFromStd(_engine->candidates(generation, offset, limit));
+    } catch (...) {
+        return @[];
+    }
 }
 
 - (void)configurePredictionLearningWithGeneration:(int64_t)generation session:(NSString *)session {
-    _engine->configurePredictionLearning(generation, DRStdFromString(session));
+    try {
+        _engine->configurePredictionLearning(generation, DRStdFromString(session));
+    } catch (...) {
+    }
 }
 
 - (NSString *)predictionLearningEventWithGeneration:(int64_t)generation {
-    return DRStringFromStd(_engine->predictionLearningEvent(generation));
+    try {
+        return DRStringFromStd(_engine->predictionLearningEvent(generation));
+    } catch (...) {
+        return @"";
+    }
 }
 
 - (void)acknowledgePredictionLearningWithGeneration:(int64_t)generation
                                               token:(NSString *)token
                                            accepted:(BOOL)accepted {
-    _engine->acknowledgePredictionLearning(generation, DRStdFromString(token), accepted);
+    try {
+        _engine->acknowledgePredictionLearning(generation, DRStdFromString(token), accepted);
+    } catch (...) {
+    }
 }
 
 - (void)resetPredictionLearningWithGeneration:(int64_t)generation {
-    _engine->resetPredictionLearning(generation);
+    try {
+        _engine->resetPredictionLearning(generation);
+    } catch (...) {
+    }
 }
 
 - (BOOL)clearPredictionLearningWithGeneration:(int64_t)generation {
-    return _engine->clearPredictionLearning(generation);
+    try {
+        return _engine->clearPredictionLearning(generation);
+    } catch (...) {
+        return NO;
+    }
 }
 
 @end

@@ -39,70 +39,98 @@ public enum PinyinSwipeDecoder {
         keyCenters: [String: CGPoint],
         keyWidth: CGFloat,
         prior: PinyinCorrectionPrior? = nil,
-        maxResults: Int = 5
+        maxResults: Int = 3
     ) -> [DecodedCandidate] {
-        guard points.count >= 2, keyWidth > 4, keyCenters.count >= 26 else { return [] }
+        guard points.count >= 3, keyWidth > 4, keyCenters.count >= 26 else { return [] }
 
         let totalLen = pathLength(points)
         guard totalLen >= keyWidth * 0.45 else { return [] }
 
-        // 1. Resample into 24...56 evenly spaced points so corners and key centers are crisp
-        let sampleCount = max(24, min(56, Int(totalLen / max(5, keyWidth * 0.25)) + 1))
+        // Infer vertical row spacing directly from actual key frames (handles compact/comfortable/iPad/one-hand)
+        let keyHeight: CGFloat = {
+            if let q = keyCenters["q"], let a = keyCenters["a"], abs(a.y - q.y) > 8 {
+                return abs(a.y - q.y)
+            }
+            return keyWidth * 1.42
+        }()
+
+        // Pre-pack 26 key centers into a fixed deterministic array (eliminates per-sample Dictionary hashing)
+        let keyArray: [(letter: String, x: Double, y: Double)] = keyCenters
+            .map { ($0.key, Double($0.value.x), Double($0.value.y)) }
+            .sorted { $0.letter < $1.letter }
+
+        // 1. Dynamically cap resample density to 24...48 points based on stroke length
+        let sampleCount = max(24, min(48, Int(totalLen / max(5.5, keyWidth * 0.28)) + 1))
         let resampled = resample(points: points, count: sampleCount)
         let m = resampled.count
 
-        // 2. Precompute normalized distances from every sample point to every letter key
-        let normScale = max(1.0, Double(keyWidth))
+        // 2. Precompute anisotropic normalized distances (dx / keyW, dy / keyH)
+        let normX = max(1.0, Double(keyWidth))
+        let normY = max(1.0, Double(keyHeight))
         var distTable: [[String: Double]] = Array(repeating: [:], count: m)
         var nearLettersAt: [[String]] = Array(repeating: [], count: m)
         for i in 0..<m {
-            let p = resampled[i]
+            let px = Double(resampled[i].x)
+            let py = Double(resampled[i].y)
             var scored: [(String, Double)] = []
-            scored.reserveCapacity(26)
-            for (letter, center) in keyCenters {
-                let dx = Double(p.x - center.x) / normScale
-                let dy = (Double(p.y - center.y) / normScale) * 1.15
+            scored.reserveCapacity(8)
+            var rowDist: [String: Double] = Dictionary(minimumCapacity: 26)
+            for k in keyArray {
+                let dx = (px - k.x) / normX
+                let dy = (py - k.y) / normY
                 let d = hypot(dx, dy)
-                distTable[i][letter] = d
-                if d <= 1.25 {
-                    scored.append((letter, d))
+                rowDist[k.letter] = d
+                if d <= 1.20 {
+                    scored.append((k.letter, d))
                 }
             }
+            distTable[i] = rowDist
             scored.sort { $0.1 < $1.1 }
             nearLettersAt[i] = Array(scored.prefix(4).map(\.0))
         }
 
-        // 3. Detect directional corners (sharp turns >= ~35 deg) and cluster adjacent corner samples
-        var rawCorner = Array(repeating: false, count: m)
-        for i in 2..<(m - 2) {
-            let v1x = resampled[i].x - resampled[i - 2].x
-            let v1y = resampled[i].y - resampled[i - 2].y
-            let v2x = resampled[i + 2].x - resampled[i].x
-            let v2y = resampled[i + 2].y - resampled[i].y
-            let len1 = hypot(v1x, v1y)
-            let len2 = hypot(v2x, v2y)
-            guard len1 > 2, len2 > 2 else { continue }
-            let cosAngle = max(-1.0, min(1.0, Double((v1x * v2x + v1y * v2y) / (len1 * len2))))
-            if cosAngle < 0.80 {
-                rawCorner[i] = true
+        // 3. Noise-resistant directional corner detection:
+        //    Measure turn angles on a 1-pass smoothed copy so finger tremor along straight segments
+        //    never creates fake micro-corners, while keeping unsmoothed `resampled` for exact key distances.
+        var anglePts = resampled
+        if m >= 5 {
+            for i in 1..<(m - 1) {
+                anglePts[i] = CGPoint(
+                    x: resampled[i - 1].x * 0.25 + resampled[i].x * 0.5 + resampled[i + 1].x * 0.25,
+                    y: resampled[i - 1].y * 0.25 + resampled[i].y * 0.5 + resampled[i + 1].y * 0.25
+                )
             }
         }
-        // Collapse consecutive corner flags to the sharpest local peak
+        let cornerWin = 2
+        var rawCorner = Array(repeating: false, count: m)
+        var cornerCos = Array(repeating: 1.0, count: m)
+        if m > cornerWin * 2 + 1 {
+            for i in cornerWin..<(m - cornerWin) {
+                let v1x = anglePts[i].x - anglePts[i - cornerWin].x
+                let v1y = anglePts[i].y - anglePts[i - cornerWin].y
+                let v2x = anglePts[i + cornerWin].x - anglePts[i].x
+                let v2y = anglePts[i + cornerWin].y - anglePts[i].y
+                let len1 = hypot(v1x, v1y)
+                let len2 = hypot(v2x, v2y)
+                guard len1 > 2, len2 > 2 else { continue }
+                let cosAngle = max(-1.0, min(1.0, Double((v1x * v2x + v1y * v2y) / (len1 * len2))))
+                cornerCos[i] = cosAngle
+                if cosAngle < 0.78 {
+                    rawCorner[i] = true
+                }
+            }
+        }
+        // Collapse consecutive corner flags to the sharpest local turning point
         var corners: [Int] = [0]
-        var i = 2
-        while i < m - 2 {
-            if rawCorner[i] {
-                var bestIdx = i
+        var idx = cornerWin
+        while idx < m - cornerWin {
+            if rawCorner[idx] {
+                var bestIdx = idx
                 var bestCos = 2.0
-                var j = i
-                while j < m - 2 && rawCorner[j] {
-                    let v1x = resampled[j].x - resampled[j - 2].x
-                    let v1y = resampled[j].y - resampled[j - 2].y
-                    let v2x = resampled[j + 2].x - resampled[j].x
-                    let v2y = resampled[j + 2].y - resampled[j].y
-                    let c = Double((v1x * v2x + v1y * v2y) / max(0.001, hypot(v1x, v1y) * hypot(v2x, v2y)))
-                    if c < bestCos {
-                        bestCos = c
+                var j = idx
+                while j < m - cornerWin && rawCorner[j] {
+                    if cornerCos[j] < bestCos {
+                        bestCos = cornerCos[j]
                         bestIdx = j
                     }
                     j += 1
@@ -110,9 +138,9 @@ public enum PinyinSwipeDecoder {
                 if bestIdx - (corners.last ?? 0) >= 2 {
                     corners.append(bestIdx)
                 }
-                i = j
+                idx = j
             } else {
-                i += 1
+                idx += 1
             }
         }
         if (corners.last ?? -1) != m - 1 {
@@ -120,9 +148,12 @@ public enum PinyinSwipeDecoder {
         }
 
         var isCorner = Array(repeating: false, count: m)
-        for c in corners { isCorner[c] = true }
+        for c in corners {
+            isCorner[c] = true
+        }
+        let interiorCorners = corners.filter { $0 > 1 && $0 < m - 2 }
 
-        // Next corner index strictly after `pos` (allows jumping freely across straight segments!)
+        // Next corner index strictly after `pos`
         var nextCornerAfter = Array(repeating: m - 1, count: m)
         var cPtr = 0
         for pos in 0..<m {
@@ -132,6 +163,33 @@ public enum PinyinSwipeDecoder {
             nextCornerAfter[pos] = (cPtr < corners.count) ? corners[cPtr] : (m - 1)
         }
 
+        // Prefix count of interior corners strictly before `pos` for O(1) skipped-corner penalty
+        var interiorCornersBefore = Array(repeating: 0, count: m + 1)
+        var runningCorners = 0
+        var icPtr = 0
+        for pos in 0...m {
+            while icPtr < interiorCorners.count && interiorCorners[icPtr] < pos {
+                runningCorners += 1
+                icPtr += 1
+            }
+            interiorCornersBefore[pos] = runningCorners
+        }
+
+        @inline(__always)
+        func missedCornerPenalty(from a: Int, to b: Int) -> Double {
+            guard b > a + 3 else { return 0.0 }
+            let count = max(0, interiorCornersBefore[max(0, b - 1)] - interiorCornersBefore[min(m, a + 2)])
+            return Double(count) * 0.45
+        }
+
+        @inline(__always)
+        func letterMatchCost(_ d: Double) -> Double {
+            if d <= 0.65 {
+                return d * 0.95
+            }
+            return 0.6175 + (d - 0.65) * 1.65
+        }
+
         // 4. Corner-aware syllable Beam DP over resampled path positions [0 ..< m]
         struct BeamState {
             let pinyin: String
@@ -139,7 +197,7 @@ public enum PinyinSwipeDecoder {
             let syllableCount: Int
         }
 
-        let beamWidth = 18
+        let beamWidth = 24
         var dp: [[String: BeamState]] = Array(repeating: [:], count: m)
         dp[0][""] = BeamState(pinyin: "", score: 0.0, syllableCount: 0)
 
@@ -149,9 +207,6 @@ public enum PinyinSwipeDecoder {
             let states = dp[startIdx].values.sorted { $0.score < $1.score }.prefix(beamWidth)
             guard !states.isEmpty else { continue }
 
-            // Gather candidate start positions for the next syllable:
-            // Either right at `startIdx` (for pos 0) or from `startIdx - 1` (supports double letters
-            // like `zhong`+`guo`) up to the next corner
             let searchWindowStart = (startIdx == 0) ? 0 : (startIdx - 1)
             let searchWindowEnd: Int
             if startIdx == 0 {
@@ -160,14 +215,14 @@ public enum PinyinSwipeDecoder {
                 searchWindowEnd = min(m - 1, nextCornerAfter[startIdx - 1] + 1)
             }
 
-            // Deduplicate (firstLetter -> best matching position in [searchWindowStart ... searchWindowEnd])
-            var bestStartPosForLetter: [String: (pos: Int, dist: Double)] = [:]
+            var bestStartPosForLetter: [String: (pos: Int, eff: Double)] = [:]
             for pos in searchWindowStart...searchWindowEnd {
+                let skipPen = (startIdx == 0) ? 0.0 : missedCornerPenalty(from: startIdx - 1, to: pos)
                 for letter in nearLettersAt[pos] {
                     let d = distTable[pos][letter] ?? 2.0
-                    let eff = isCorner[pos] ? (d - 0.15) : d
+                    let eff = letterMatchCost(d) + skipPen - (isCorner[pos] && d < 0.42 ? 0.18 : 0.0)
                     if let prev = bestStartPosForLetter[letter] {
-                        if eff < prev.dist {
+                        if eff < prev.eff {
                             bestStartPosForLetter[letter] = (pos, eff)
                         }
                     } else {
@@ -179,7 +234,9 @@ public enum PinyinSwipeDecoder {
             for (firstLetter, startMatch) in bestStartPosForLetter {
                 let firstPos = startMatch.pos
                 let firstDist = distTable[firstPos][firstLetter] ?? 2.0
-                let startPenalty = (startIdx == 0) ? (firstDist * 2.5) : (firstDist * 1.1)
+                let startPenalty = (startIdx == 0)
+                    ? (firstDist * 2.5)
+                    : (letterMatchCost(firstDist) * 1.1 + missedCornerPenalty(from: startIdx - 1, to: firstPos))
                 guard let candidates = syllablesByFirstChar[firstLetter] else { continue }
 
                 for syl in candidates {
@@ -189,12 +246,13 @@ public enum PinyinSwipeDecoder {
                         m: m,
                         distTable: distTable,
                         isCorner: isCorner,
-                        nextCornerAfter: nextCornerAfter
+                        nextCornerAfter: nextCornerAfter,
+                        missedCornerPenalty: missedCornerPenalty,
+                        letterMatchCost: letterMatchCost
                     ) else { continue }
 
                     let endIdx = match.endIdx
-                    // Slight cost per syllable (0.55) prevents over-splitting long syllables
-                    let sylCost = startPenalty + match.cost + 0.55
+                    let sylCost = startPenalty + match.cost + 0.50
 
                     let nextIdx = (endIdx >= m - 1) ? (m - 1) : (endIdx + 1)
                     for st in states {
@@ -223,22 +281,33 @@ public enum PinyinSwipeDecoder {
         }
 
         // 5. Collect completed paths reaching the end of the stroke
-        var finalMap: [String: Double] = [:]
+        var geoMap: [String: Double] = [:]
         let endWindowStart = max(0, m - 2)
         for pos in endWindowStart..<m {
             for st in dp[pos].values where !st.pinyin.isEmpty {
                 let lastCh = String(st.pinyin.last!)
                 let endDist = distTable[m - 1][lastCh] ?? 2.0
-                var score = st.score + endDist * 2.5
-                if let prior {
-                    score += 0.14 * (prior.cost(st.pinyin) - 2.6 * Double(st.pinyin.count))
-                }
-                if let prev = finalMap[st.pinyin] {
-                    finalMap[st.pinyin] = min(prev, score)
+                let geoScore = st.score + endDist * 2.5
+                if let prev = geoMap[st.pinyin] {
+                    geoMap[st.pinyin] = min(prev, geoScore)
                 } else {
-                    finalMap[st.pinyin] = score
+                    geoMap[st.pinyin] = geoScore
                 }
             }
+        }
+
+        // Only allow language-model prior to break close geometric ties (within bestGeo + 1.2),
+        // clamped so common words never override a clearly distinct gesture.
+        let bestGeo = geoMap.values.min() ?? 0.0
+        var finalMap: [String: Double] = [:]
+        finalMap.reserveCapacity(geoMap.count)
+        for (pinyin, geoScore) in geoMap {
+            var score = geoScore
+            if let prior, geoScore <= bestGeo + 1.2 {
+                let rawPrior = 0.14 * (prior.cost(pinyin) - 2.6 * Double(pinyin.count))
+                score += max(-0.85, min(0.85, rawPrior))
+            }
+            finalMap[pinyin] = score
         }
 
         return finalMap
@@ -252,14 +321,16 @@ public enum PinyinSwipeDecoder {
         let cost: Double
     }
 
-    /// Monotonically aligns `syl.chars[1...]` across straight segments without skipping corners.
+    /// Monotonically aligns `syl.chars[1...]` across straight segments while penalizing skipped corners.
     private static func alignSyllable(
         _ syl: SyllableEntry,
         from startIdx: Int,
         m: Int,
         distTable: [[String: Double]],
         isCorner: [Bool],
-        nextCornerAfter: [Int]
+        nextCornerAfter: [Int],
+        missedCornerPenalty: (Int, Int) -> Double,
+        letterMatchCost: (Double) -> Double
     ) -> SyllableAlignment? {
         let count = syl.chars.count
         if count == 1 {
@@ -270,23 +341,25 @@ public enum PinyinSwipeDecoder {
         var totalCost = 0.0
         for charIdx in 1..<count {
             let target = syl.chars[charIdx]
-            // Allow gliding freely across straight segments up to 1 step past the next corner
             let searchEnd = min(m - 1, nextCornerAfter[cursor] + 1)
             var bestPos = -1
-            var bestEff = 1.25
+            var bestObj = 1.45
+            var bestRawDist = 2.0
             for pos in cursor...searchEnd {
                 let d = distTable[pos][target] ?? 9.0
-                let eff = isCorner[pos] ? (d - 0.15) : d
-                if eff < bestEff {
-                    bestEff = eff
+                guard d <= 1.20 else { continue }
+                let cornerBonus = (isCorner[pos] && d < 0.42) ? -0.32 : 0.0
+                let obj = letterMatchCost(d) + missedCornerPenalty(cursor, pos) + cornerBonus
+                if obj < bestObj {
+                    bestObj = obj
                     bestPos = pos
+                    bestRawDist = d
                 }
             }
             guard bestPos != -1 else { return nil }
-            let rawDist = distTable[bestPos][target] ?? 1.5
-            totalCost += rawDist * 0.95
-            if isCorner[bestPos] && rawDist < 0.45 {
-                totalCost -= 0.35
+            totalCost += letterMatchCost(bestRawDist) + missedCornerPenalty(cursor, bestPos)
+            if isCorner[bestPos] && bestRawDist < 0.42 {
+                totalCost -= 0.32
             }
             cursor = bestPos
         }

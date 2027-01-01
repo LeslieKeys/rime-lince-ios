@@ -135,8 +135,38 @@ public final class LinceBundleInstaller: Sendable {
               let manifest = try? readManifest(from: bundleURL) else {
             return true
         }
-        return installed.contentSha256 != manifest.contentSha256
-            || installed.resourceEpoch != manifest.resourceEpoch
+        if installed.contentSha256 != manifest.contentSha256
+            || installed.resourceEpoch != manifest.resourceEpoch {
+            return true
+        }
+        return !verifyInstalledIntegrity(manifest: manifest)
+    }
+
+    /// Verifies that every managed and shared file declared in `manifest` exists on disk,
+    /// matches its declared byte size, and matches its SHA-256 digest.
+    public func verifyInstalledIntegrity(manifest: LinceBundleManifest) -> Bool {
+        let fm = FileManager.default
+        func check(_ entry: LinceBundleManifest.FileEntry, under root: URL) -> Bool {
+            let url = root.appendingPathComponent(entry.path)
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  let fileSize = attrs[.size] as? NSNumber,
+                  fileSize.intValue == entry.size else {
+                return false
+            }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                return false
+            }
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            return digest.caseInsensitiveCompare(entry.sha256) == .orderedSame
+        }
+
+        for entry in manifest.sharedFiles {
+            if !check(entry, under: store.sharedDataURL) { return false }
+        }
+        for entry in manifest.files where entry.install != "seed" {
+            if !check(entry, under: store.userDataURL) { return false }
+        }
+        return true
     }
 
     /// Synchronizes bundled resources into `shared/` and `user/` directories and records `.pending` state.
@@ -238,7 +268,7 @@ public final class LinceBundleInstaller: Sendable {
     /// Records a fresh `deployToken` and current `customPhraseSha256` after a redeploy
     /// (e.g. custom dictionary or backup update) without re-copying bundle files.
     public func bumpDeployTokenAfterRedeploy() throws {
-        guard let prev = readInstalledState() else { return }
+        guard let prev = readInstalledState(), prev.effectiveStatus == .deployed else { return }
         let updated = InstalledBundleState(
             contentSha256: prev.contentSha256,
             resourceEpoch: prev.resourceEpoch,

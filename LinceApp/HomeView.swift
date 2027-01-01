@@ -204,6 +204,18 @@ struct HomeView: View {
                     }
 
                     NavigationLink {
+                        DiagnosticsView(viewModel: viewModel)
+                    } label: {
+                        SettingsMenuRow(
+                            icon: "waveform.path.ecg",
+                            color: .mint,
+                            title: "输入诊断与性能测试",
+                            subtitle: "检测引擎、App Group 与按键延迟基准",
+                            trailing: nil
+                        )
+                    }
+
+                    NavigationLink {
                         AboutView()
                     } label: {
                         SettingsMenuRow(
