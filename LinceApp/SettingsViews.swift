@@ -130,6 +130,19 @@ struct InputCorrectionView: View {
 
             Section {
                 Toggle(isOn: Binding(
+                    get: { viewModel.swipeTypingEnabled },
+                    set: { viewModel.setSwipeTyping($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("滑行输入 (Swipe)")
+                        Text("在 26 键上单指连续滑过字母即可拼出中文词句")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(LinceBrand.primary)
+
+                Toggle(isOn: Binding(
                     get: { viewModel.hapticFeedbackEnabled },
                     set: { viewModel.setHaptic($0) }
                 )) {
@@ -142,7 +155,7 @@ struct InputCorrectionView: View {
                 }
                 .tint(LinceBrand.primary)
             } header: {
-                Text("按键手感")
+                Text("按键手感与滑行")
             }
         }
         .listStyle(.insetGrouped)
@@ -678,7 +691,7 @@ struct AboutView: View {
     }
 
     private var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "4"
     }
 
     var body: some View {

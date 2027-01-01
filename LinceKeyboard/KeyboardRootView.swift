@@ -211,7 +211,7 @@ private final class CandidateBarActionUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
+        backgroundColor = UIColor(white: 0, alpha: 0.001)
         isMultipleTouchEnabled = false
         isExclusiveTouch = true
 
@@ -413,7 +413,7 @@ private final class MultiTouchKeyUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
+        backgroundColor = UIColor(white: 0, alpha: 0.001)
         isMultipleTouchEnabled = true
         isExclusiveTouch = false
 
@@ -719,18 +719,29 @@ private final class QWERTYTouchCanvasView: UIView {
     var onLetter: ((String) -> Void)?
     var onShift: (() -> Void)?
     var onDelete: (() -> Void)?
+    var onSwipeCompleted: (([CGPoint], [String: CGPoint], CGFloat) -> Void)?
 
     private let row1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
     private let row2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
     private let row3 = ["z", "x", "c", "v", "b", "n", "m"]
 
     private var nodes: [KeyNode] = []
+    private var letterKeyWidth: CGFloat = 32
     private var touchToNodeIndex: [ObjectIdentifier: Int] = [:]
     private var pressedCounts: [Int: Int] = [:]
     private var deleteDelayItem: DispatchWorkItem?
     private var deleteRepeatTimer: Timer?
     private var lastFiredKeyIndex: Int = -1
     private var lastFiredTime: CFTimeInterval = 0
+
+    // Swipe / Glide typing state
+    private let swipeTrailLayer = CAShapeLayer()
+    private var swipeTouchId: ObjectIdentifier?
+    private var swipePoints: [CGPoint] = []
+    private var swipeTotalDistance: CGFloat = 0
+    private var swipeVisitedKeys = Set<Int>()
+    private var swipeDidEngage = false
+    private var swipeEnabled = true
 
     // Cached visual state to avoid redundant UIKit work on every SwiftUI candidate update
     private var lastIsUpper: Bool?
@@ -743,7 +754,7 @@ private final class QWERTYTouchCanvasView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
+        backgroundColor = UIColor(white: 0, alpha: 0.001)
         isMultipleTouchEnabled = true
         isExclusiveTouch = false
 
@@ -756,6 +767,15 @@ private final class QWERTYTouchCanvasView: UIView {
         for node in nodes {
             addSubview(node.capView)
         }
+
+        swipeTrailLayer.fillColor = UIColor.clear.cgColor
+        swipeTrailLayer.lineWidth = 5.5
+        swipeTrailLayer.lineCap = .round
+        swipeTrailLayer.lineJoin = .round
+        swipeTrailLayer.shadowRadius = 4
+        swipeTrailLayer.shadowOpacity = 0.45
+        swipeTrailLayer.shadowOffset = .zero
+        layer.addSublayer(swipeTrailLayer)
     }
 
     required init?(coder: NSCoder) {
@@ -779,6 +799,8 @@ private final class QWERTYTouchCanvasView: UIView {
         let rowH = max(24, (bounds.height - topPad - botPad - gapV * 2) / 3)
         // Exact uniform width for all 26 letter keys across Rows 1, 2, and 3
         let letterW = max(20, (bounds.width - outerH * 2 - gapH * 9) / 10)
+        self.letterKeyWidth = letterW
+        swipeTrailLayer.frame = bounds
 
         var idx = 0
 
@@ -834,6 +856,7 @@ private final class QWERTYTouchCanvasView: UIView {
         shiftState: ShiftState,
         isAsciiMode: Bool,
         showHints: Bool,
+        swipeEnabled: Bool,
         schemaId: String,
         preeditTail: String,
         themeKey: String,
@@ -846,7 +869,10 @@ private final class QWERTYTouchCanvasView: UIView {
         shadowColor: UIColor
     ) {
         self.isAsciiMode = isAsciiMode
+        self.swipeEnabled = swipeEnabled
         self.preeditTail = preeditTail
+        swipeTrailLayer.strokeColor = accentBg.withAlphaComponent(0.88).cgColor
+        swipeTrailLayer.shadowColor = accentBg.cgColor
 
         let isUpper = shiftState != .off
         if lastIsUpper == isUpper &&
@@ -916,14 +942,11 @@ private final class QWERTYTouchCanvasView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let now = CACurrentMediaTime()
         for touch in touches {
-            // 1. Palm / accidental wide-contact rejection
-            if touch.majorRadius > 32 { continue }
-
             let pt = touch.location(in: self)
             guard let idx = resolveKeyIndex(at: pt) else { continue }
 
-            // 2. Micro-bounce debounce (rejects accidental bounce on the same key < 32ms)
-            if idx == lastFiredKeyIndex && (now - lastFiredTime) < 0.032 {
+            // Micro-bounce debounce (rejects accidental hardware bounce on the exact same key < 18ms)
+            if idx == lastFiredKeyIndex && (now - lastFiredTime) < 0.018 {
                 continue
             }
             lastFiredKeyIndex = idx
@@ -939,10 +962,24 @@ private final class QWERTYTouchCanvasView: UIView {
 
             switch nodes[idx].kind {
             case .letter(let lower):
+                // Track single-finger letter touches as potential swipe/glide strokes
+                if swipeEnabled && !isAsciiMode && touchToNodeIndex.count == 1 && swipeTouchId == nil {
+                    swipeTouchId = touchId
+                    swipePoints = [pt]
+                    swipeTotalDistance = 0
+                    swipeVisitedKeys = [idx]
+                    swipeDidEngage = false
+                    clearSwipeTrail(animated: false)
+                } else if !swipeDidEngage {
+                    // Second finger touched down -> normal two-thumb fast typing, not a swipe
+                    resetSwipeState()
+                }
                 onLetter?(lower)
             case .shift:
+                if !swipeDidEngage { resetSwipeState() }
                 onShift?()
             case .delete:
+                if !swipeDidEngage { resetSwipeState() }
                 onDelete?()
                 if prevCount == 0 {
                     scheduleDeleteRepeat()
@@ -951,12 +988,114 @@ private final class QWERTYTouchCanvasView: UIView {
         }
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard swipeEnabled, !isAsciiMode, let activeSwipeId = swipeTouchId else { return }
+        for touch in touches where ObjectIdentifier(touch) == activeSwipeId {
+            let pt = touch.location(in: self)
+            guard let last = swipePoints.last else { continue }
+            let seg = hypot(pt.x - last.x, pt.y - last.y)
+            guard seg >= 3.0 else { continue }
+
+            swipePoints.append(pt)
+            swipeTotalDistance += seg
+            if let idx = resolveKeyIndex(at: pt), case .letter = nodes[idx].kind {
+                swipeVisitedKeys.insert(idx)
+            }
+
+            if !swipeDidEngage && swipeTotalDistance >= 20 && swipeVisitedKeys.count >= 2 {
+                swipeDidEngage = true
+                // Release starting key highlight once glide trail takes over
+                if let startIdx = touchToNodeIndex[activeSwipeId] {
+                    setNodePressed(startIdx, pressed: false)
+                }
+            }
+
+            if swipeDidEngage {
+                updateSwipeTrailPath()
+            }
+        }
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishSwipeIfNeeded(for: touches, cancelled: false)
         releaseTouches(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishSwipeIfNeeded(for: touches, cancelled: true)
         releaseTouches(touches)
+    }
+
+    private func finishSwipeIfNeeded(for touches: Set<UITouch>, cancelled: Bool) {
+        guard let activeSwipeId = swipeTouchId else { return }
+        for touch in touches where ObjectIdentifier(touch) == activeSwipeId {
+            let engaged = swipeDidEngage
+            let points = swipePoints
+            resetSwipeState()
+            clearSwipeTrail(animated: true)
+
+            if engaged && !cancelled && points.count >= 3 {
+                var centers: [String: CGPoint] = [:]
+                centers.reserveCapacity(26)
+                for node in nodes {
+                    if case .letter(let ch) = node.kind {
+                        centers[ch] = CGPoint(x: node.frame.midX, y: node.frame.midY)
+                    }
+                }
+                onSwipeCompleted?(points, centers, letterKeyWidth)
+            }
+        }
+    }
+
+    private func resetSwipeState() {
+        swipeTouchId = nil
+        swipePoints.removeAll(keepingCapacity: true)
+        swipeTotalDistance = 0
+        swipeVisitedKeys.removeAll(keepingCapacity: true)
+        swipeDidEngage = false
+    }
+
+    private func updateSwipeTrailPath() {
+        guard swipePoints.count >= 2 else { return }
+        let path = UIBezierPath()
+        // Show only the latest 32 points as a crisp comet-like glide ribbon
+        let visible = swipePoints.suffix(32)
+        guard let first = visible.first else { return }
+        path.move(to: first)
+        var prev = first
+        for pt in visible.dropFirst() {
+            let mid = CGPoint(x: (prev.x + pt.x) * 0.5, y: (prev.y + pt.y) * 0.5)
+            path.addQuadCurve(to: mid, controlPoint: prev)
+            prev = pt
+        }
+        path.addLine(to: prev)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        swipeTrailLayer.opacity = 1.0
+        swipeTrailLayer.path = path.cgPath
+        CATransaction.commit()
+    }
+
+    private func clearSwipeTrail(animated: Bool) {
+        if animated && swipeTrailLayer.path != nil {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = swipeTrailLayer.opacity
+            fade.toValue = 0.0
+            fade.duration = 0.14
+            fade.isRemovedOnCompletion = true
+            swipeTrailLayer.add(fade, forKey: "fadeTrail")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            swipeTrailLayer.opacity = 0.0
+            CATransaction.commit()
+        } else {
+            swipeTrailLayer.removeAllAnimations()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            swipeTrailLayer.path = nil
+            swipeTrailLayer.opacity = 0.0
+            CATransaction.commit()
+        }
     }
 
     private func releaseTouches(_ touches: Set<UITouch>) {
@@ -1076,6 +1215,7 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
     let shiftState: ShiftState
     let isAsciiMode: Bool
     let showHints: Bool
+    let swipeEnabled: Bool
     let schemaId: String
     let preeditTail: String
     let themeKey: String
@@ -1083,6 +1223,7 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
     let onLetter: (String) -> Void
     let onShift: () -> Void
     let onDelete: () -> Void
+    let onSwipeCompleted: ([CGPoint], [String: CGPoint], CGFloat) -> Void
 
     func makeUIView(context: Context) -> QWERTYTouchCanvasView {
         let view = QWERTYTouchCanvasView()
@@ -1094,10 +1235,12 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
         uiView.onLetter = onLetter
         uiView.onShift = onShift
         uiView.onDelete = onDelete
+        uiView.onSwipeCompleted = onSwipeCompleted
         uiView.updateState(
             shiftState: shiftState,
             isAsciiMode: isAsciiMode,
             showHints: showHints,
+            swipeEnabled: swipeEnabled,
             schemaId: schemaId,
             preeditTail: preeditTail,
             themeKey: themeKey,
@@ -1126,18 +1269,22 @@ private struct LettersKeyboardView: View {
         let themeKey = "\(viewModel.themeId.rawValue)-\(colorScheme == .dark ? "d" : "l")"
 
         VStack(spacing: 0) {
-            // Rows 1–3: single uniform-size multi-touch UIKit canvas with algorithmic anti-mistouch
+            // Rows 1–3: single uniform-size multi-touch UIKit canvas with algorithmic anti-mistouch + glide typing
             UniformQWERTYTouchSurface(
                 shiftState: viewModel.shiftState,
                 isAsciiMode: viewModel.isAsciiMode,
                 showHints: showHints,
+                swipeEnabled: viewModel.swipeTypingEnabled,
                 schemaId: viewModel.activeSchemaId,
                 preeditTail: preeditTail,
                 themeKey: themeKey,
                 palette: palette,
                 onLetter: { viewModel.tapLetter($0) },
                 onShift: { viewModel.tapShift() },
-                onDelete: { viewModel.tapBackspace() }
+                onDelete: { viewModel.tapBackspace() },
+                onSwipeCompleted: { pts, centers, kw in
+                    viewModel.handleSwipe(points: pts, keyCenters: centers, keyWidth: kw)
+                }
             )
             .frame(maxWidth: .infinity)
             .frame(height: 158)

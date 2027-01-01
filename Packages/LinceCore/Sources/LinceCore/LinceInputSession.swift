@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 public struct ExpandedCandidateItem: Equatable, Hashable, Identifiable, Sendable {
     public let id: String
@@ -192,6 +193,61 @@ public final class LinceInputSession: @unchecked Sendable {
         return nil
     }
 
+    /// Decodes a swipe gesture trajectory into pinyin using `PinyinSwipeDecoder` + `LCP1` prior,
+    /// optionally undoes the leading touch-down key, feeds the best decoded pinyin into Rime,
+    /// and injects runner-up decoded pinyins as correction candidates so alternate swipe results
+    /// are immediately selectable in the candidate bar.
+    @discardableResult
+    public func decodeAndApplySwipe(
+        points: [CGPoint],
+        keyCenters: [String: CGPoint],
+        keyWidth: CGFloat,
+        undoLeadingTap: Bool
+    ) -> RimePresentation? {
+        stateLock.lock()
+        let prior = correctionPrior
+        stateLock.unlock()
+
+        let decoded = PinyinSwipeDecoder.decode(
+            points: points,
+            keyCenters: keyCenters,
+            keyWidth: keyWidth,
+            prior: prior,
+            maxResults: 5
+        )
+        guard let best = decoded.first, !best.pinyin.isEmpty else {
+            return nil
+        }
+
+        if undoLeadingTap {
+            _ = backend.processKey(sym: 0xff08)
+        }
+
+        var snap = RimeSnapshot(native: .init())
+        for scalar in best.pinyin.unicodeScalars {
+            snap = backend.processKey(sym: Int32(scalar.value), mask: 0)
+        }
+
+        // Offer runner-up swipe decodings as alternate candidates via native correction probe
+        if decoded.count > 1 && snap.isComposing && snap.commit.isEmpty {
+            let alternates = decoded.dropFirst().enumerated().map { idx, cand in
+                String(format: "%@\t%.4f", cand.pinyin, 0.8 + Double(idx) * 0.25)
+            }.joined(separator: "\n")
+            if !alternates.isEmpty {
+                let probed = backend.buildCorrection(variantsPayload: alternates)
+                if probed.isReady {
+                    snap = probed
+                }
+            }
+        }
+
+        let pres = present(snap, runCorrection: false)
+        stateLock.lock()
+        lastPresentation = pres
+        stateLock.unlock()
+        return pres
+    }
+
     @discardableResult
     public func selectCandidate(displayedIndex: Int) -> RimePresentation {
         stateLock.lock()
@@ -300,38 +356,64 @@ public final class LinceInputSession: @unchecked Sendable {
         return pres
     }
 
-    /// Parses native interleaved `[text, comment, text, comment, ...]` into clean
-    /// `ExpandedCandidateItem` values, stripping `"纠错 · ..."` comments and marking `isCorrection`.
+    /// Parses native interleaved `[text, comment, text, comment, ...]` into clean,
+    /// renderable `ExpandedCandidateItem` values, stripping `"纠错 · ..."` comments,
+    /// marking `isCorrection`, and filtering out unrenderable `[?]` rare-CJK glyphs.
     public func loadExpandedCandidates(offset: Int = 0, limit: Int = 80) -> [ExpandedCandidateItem] {
-        let interleaved = backend.loadCandidates(offset: offset, limit: limit)
+        loadExpandedCandidatesPage(rawOffset: offset, limit: limit).items
+    }
+
+    /// Loads one renderable page of expanded candidates starting at `rawOffset` in the native
+    /// Rime candidate list, transparently skipping unrenderable `[?]` tofu glyphs while
+    /// preserving each item's exact native `globalIndex`.
+    public func loadExpandedCandidatesPage(
+        rawOffset: Int = 0,
+        limit: Int = 40
+    ) -> (items: [ExpandedCandidateItem], nextRawOffset: Int, hasMore: Bool) {
         stateLock.lock()
         let isDouble = lastPresentation.isDoublePinyin
         stateLock.unlock()
+
         var items: [ExpandedCandidateItem] = []
-        items.reserveCapacity(interleaved.count / 2)
-        var pairIndex = 0
-        var i = 0
-        while i + 1 < interleaved.count {
-            let text = interleaved[i]
-            let rawComment = interleaved[i + 1]
-            let isCorrection = rawComment.hasPrefix("纠错 · ")
-            var cleanComment = isCorrection ? "" : rawComment
-            if let range = cleanComment.range(of: "LC1:") {
-                cleanComment = String(cleanComment[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        items.reserveCapacity(limit)
+        var cursor = rawOffset
+        var hasMore = true
+        var probes = 0
+
+        // Fetch up to 4 native chunks if trailing chunks contain many unrenderable Extension C–I glyphs
+        while items.count < limit && hasMore && probes < 4 {
+            let interleaved = backend.loadCandidates(offset: cursor, limit: limit)
+            let pairCount = interleaved.count / 2
+            if pairCount < limit {
+                hasMore = false
             }
-            if isDouble { cleanComment = "" }
-            items.append(
-                ExpandedCandidateItem(
-                    globalIndex: offset + pairIndex,
-                    text: text,
-                    comment: cleanComment,
-                    isCorrection: isCorrection
+            if pairCount == 0 {
+                break
+            }
+            for pairIndex in 0..<pairCount {
+                let text = interleaved[pairIndex * 2]
+                guard GlyphRenderability.isRenderable(text) else { continue }
+                let rawComment = interleaved[pairIndex * 2 + 1]
+                let isCorrection = rawComment.hasPrefix("纠错 · ")
+                var cleanComment = isCorrection ? "" : rawComment
+                if let range = cleanComment.range(of: "LC1:") {
+                    cleanComment = String(cleanComment[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                }
+                if isDouble { cleanComment = "" }
+                items.append(
+                    ExpandedCandidateItem(
+                        globalIndex: cursor + pairIndex,
+                        text: text,
+                        comment: cleanComment,
+                        isCorrection: isCorrection
+                    )
                 )
-            )
-            pairIndex += 1
-            i += 2
+            }
+            cursor += pairCount
+            probes += 1
         }
-        return items
+
+        return (items: items, nextRawOffset: cursor, hasMore: hasMore)
     }
 
     // MARK: - Settings Sync & Presentation

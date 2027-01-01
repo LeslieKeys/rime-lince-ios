@@ -25,6 +25,7 @@ final class LinceAppViewModel: ObservableObject {
     @Published var emojiEnabled: Bool
     @Published var traditionalChinese: Bool
     @Published var hapticFeedbackEnabled: Bool
+    @Published var swipeTypingEnabled: Bool
     @Published var themeId: LinceThemeId
 
     @Published var personalContextCount: Int = 0
@@ -47,6 +48,7 @@ final class LinceAppViewModel: ObservableObject {
         self.emojiEnabled = settings.emojiEnabled
         self.traditionalChinese = settings.traditionalChinese
         self.hapticFeedbackEnabled = settings.hapticFeedbackEnabled
+        self.swipeTypingEnabled = settings.swipeTypingEnabled
         self.themeId = settings.themeId
 
         refreshStatus()
@@ -190,6 +192,11 @@ final class LinceAppViewModel: ObservableObject {
         settings.hapticFeedbackEnabled = value
     }
 
+    func setSwipeTyping(_ value: Bool) {
+        swipeTypingEnabled = value
+        settings.swipeTypingEnabled = value
+    }
+
     func selectTheme(_ theme: LinceThemeId) {
         themeId = theme
         settings.themeId = theme
@@ -251,6 +258,7 @@ final class LinceAppViewModel: ObservableObject {
         emojiEnabled = settings.emojiEnabled
         traditionalChinese = settings.traditionalChinese
         hapticFeedbackEnabled = settings.hapticFeedbackEnabled
+        swipeTypingEnabled = settings.swipeTypingEnabled
         themeId = settings.themeId
         refreshStatus()
         return result

@@ -32,6 +32,7 @@ final class KeyboardViewModel: ObservableObject {
     private var correctionTask: Task<Void, Never>?
     private var expandedLoadTask: Task<Void, Never>?
     private var expandedLoadToken: UInt64 = 0
+    private var expandedRawOffset: Int = 0
     private var expandedHasMore: Bool = false
     private var expandedIsLoading: Bool = false
 
@@ -54,6 +55,7 @@ final class KeyboardViewModel: ObservableObject {
     @Published var activeSchemaId: String
     @Published var themeId: LinceThemeId
     @Published var showDoublePinyinHints: Bool
+    @Published var swipeTypingEnabled: Bool
     @Published var needsGlobeKey: Bool = true
     @Published var hasFullAccess: Bool = false
 
@@ -66,6 +68,7 @@ final class KeyboardViewModel: ObservableObject {
         self.activeSchemaId = settings.activeSchemaId
         self.themeId = settings.themeId
         self.showDoublePinyinHints = settings.doublePinyinKeyHints
+        self.swipeTypingEnabled = settings.swipeTypingEnabled
         self.isTraditionalChinese = settings.traditionalChinese
     }
 
@@ -82,6 +85,7 @@ final class KeyboardViewModel: ObservableObject {
         activeSchemaId = settings.activeSchemaId
         themeId = settings.themeId
         showDoublePinyinHints = settings.doublePinyinKeyHints
+        swipeTypingEnabled = settings.swipeTypingEnabled
         isTraditionalChinese = settings.traditionalChinese
         isDeployed = store.isDeployed
         updateReturnKeyTitle()
@@ -236,6 +240,32 @@ final class KeyboardViewModel: ObservableObject {
                       self.presentation.snapshot.generation == gen,
                       self.presentation.snapshot.revision == rev else { return }
                 self.applyPresentation(corrected, allowCommit: false)
+            }
+        }
+    }
+
+    func handleSwipe(points: [CGPoint], keyCenters: [String: CGPoint], keyWidth: CGFloat) {
+        guard swipeTypingEnabled, !isAsciiMode, isDeployed, let session else { return }
+        cancelAsyncTasks()
+        inputPipelineSeq &+= 1
+        let seq = inputPipelineSeq
+        if settings.hapticFeedbackEnabled && hasFullAccess {
+            selectionHaptic.selectionChanged()
+        }
+        session.backend.enqueueAsync { [weak self] in
+            guard let pres = session.decodeAndApplySwipe(
+                points: points,
+                keyCenters: keyCenters,
+                keyWidth: keyWidth,
+                undoLeadingTap: true
+            ) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !pres.snapshot.commit.isEmpty {
+                    self.commitTextToHost(pres.snapshot.commit)
+                }
+                guard self.inputPipelineSeq == seq else { return }
+                self.applyPresentation(pres, allowCommit: false)
             }
         }
     }
@@ -520,7 +550,7 @@ final class KeyboardViewModel: ObservableObject {
               !expandedIsLoading,
               currentIndex >= expandedCandidates.count - 8,
               let session else { return }
-        let expectedOffset = expandedCandidates.count
+        let expectedRawOffset = expandedRawOffset
         let expectedGen = presentation.snapshot.generation
         let expectedRev = presentation.snapshot.revision
         let pageSize = 40
@@ -528,7 +558,7 @@ final class KeyboardViewModel: ObservableObject {
         let token = expandedLoadToken
         expandedIsLoading = true
         expandedLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let nextBatch = session.loadExpandedCandidates(offset: expectedOffset, limit: pageSize)
+            let page = session.loadExpandedCandidatesPage(rawOffset: expectedRawOffset, limit: pageSize)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self,
@@ -536,11 +566,12 @@ final class KeyboardViewModel: ObservableObject {
                       self.expandedLoadToken == token,
                       self.presentation.snapshot.generation == expectedGen,
                       self.presentation.snapshot.revision == expectedRev,
-                      self.expandedCandidates.count == expectedOffset else { return }
+                      self.expandedRawOffset == expectedRawOffset else { return }
                 self.expandedIsLoading = false
-                self.expandedHasMore = (nextBatch.count == pageSize)
-                if !nextBatch.isEmpty {
-                    self.expandedCandidates.append(contentsOf: nextBatch)
+                self.expandedRawOffset = page.nextRawOffset
+                self.expandedHasMore = page.hasMore
+                if !page.items.isEmpty {
+                    self.expandedCandidates.append(contentsOf: page.items)
                 }
             }
         }
@@ -618,10 +649,11 @@ final class KeyboardViewModel: ObservableObject {
         let expectedRev = presentation.snapshot.revision
         let pageSize = 40
         let token = expandedLoadToken
+        expandedRawOffset = 0
         expandedIsLoading = true
         expandedHasMore = false
         expandedLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let batch = session.loadExpandedCandidates(offset: 0, limit: pageSize)
+            let page = session.loadExpandedCandidatesPage(rawOffset: 0, limit: pageSize)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self,
@@ -630,8 +662,9 @@ final class KeyboardViewModel: ObservableObject {
                       self.presentation.snapshot.generation == expectedGen,
                       self.presentation.snapshot.revision == expectedRev else { return }
                 self.expandedIsLoading = false
-                self.expandedHasMore = (batch.count == pageSize)
-                self.expandedCandidates = batch
+                self.expandedRawOffset = page.nextRawOffset
+                self.expandedHasMore = page.hasMore
+                self.expandedCandidates = page.items
             }
         }
     }

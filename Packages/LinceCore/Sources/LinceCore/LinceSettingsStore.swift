@@ -65,6 +65,11 @@ public final class LinceSettingsStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "lince.hapticFeedbackEnabled") }
     }
 
+    public var swipeTypingEnabled: Bool {
+        get { defaults.object(forKey: "lince.swipeTypingEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "lince.swipeTypingEnabled") }
+    }
+
     public var themeId: LinceThemeId {
         get {
             guard let raw = defaults.string(forKey: "lince.themeId"),
@@ -86,6 +91,7 @@ public final class LinceSettingsStore: @unchecked Sendable {
             "emojiEnabled": emojiEnabled,
             "traditionalChinese": traditionalChinese,
             "hapticFeedbackEnabled": hapticFeedbackEnabled,
+            "swipeTypingEnabled": swipeTypingEnabled,
             "themeId": themeId.rawValue,
         ]
     }
@@ -99,6 +105,7 @@ public final class LinceSettingsStore: @unchecked Sendable {
         if let v = dict["emojiEnabled"] as? Bool { emojiEnabled = v }
         if let v = dict["traditionalChinese"] as? Bool { traditionalChinese = v }
         if let v = dict["hapticFeedbackEnabled"] as? Bool { hapticFeedbackEnabled = v }
+        if let v = dict["swipeTypingEnabled"] as? Bool { swipeTypingEnabled = v }
         if let v = dict["themeId"] as? String, let parsed = LinceThemeId(rawValue: v) { themeId = parsed }
     }
 }

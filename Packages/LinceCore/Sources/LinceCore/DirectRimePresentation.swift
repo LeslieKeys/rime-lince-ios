@@ -1,4 +1,57 @@
 import Foundation
+#if canImport(CoreText)
+import CoreText
+#endif
+
+/// Checks whether a candidate string can be rendered by the system's Chinese font cascade
+/// without producing missing-glyph `[?]` tofu boxes (e.g. CJK Extension C–I characters not
+/// present in iOS system fonts).
+public enum GlyphRenderability {
+    #if canImport(CoreText)
+    private static let baseFont: CTFont = CTFontCreateUIFontForLanguage(.system, 19, "zh-Hans" as CFString)
+        ?? CTFontCreateWithName("PingFangSC-Regular" as CFString, 19, nil)
+    #endif
+
+    public static func isRenderable(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        // Fast path: standard ASCII and BMP CJK Unified Ideographs (U+4E00...U+9FFF) are always renderable
+        var needsFontCheck = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x20000 || (v >= 0x3400 && v <= 0x4DBF) || (v >= 0xF900 && v <= 0xFAFF) {
+                needsFontCheck = true
+                break
+            }
+        }
+        guard needsFontCheck else { return true }
+
+        #if canImport(CoreText)
+        let cfStr = text as CFString
+        let length = CFStringGetLength(cfStr)
+        var offset = 0
+        while offset < length {
+            let c0 = CFStringGetCharacterAtIndex(cfStr, offset)
+            let isSurrogatePair = (c0 >= 0xD800 && c0 <= 0xDBFF && offset + 1 < length)
+            let unitLen = isSurrogatePair ? 2 : 1
+            let range = CFRange(location: offset, length: unitLen)
+            let fallbackFont = CTFontCreateForString(baseFont, cfStr, range)
+            var chars: [UniChar] = [c0]
+            if isSurrogatePair {
+                chars.append(CFStringGetCharacterAtIndex(cfStr, offset + 1))
+            }
+            var glyphs: [CGGlyph] = Array(repeating: 0, count: unitLen)
+            let ok = CTFontGetGlyphsForCharacters(fallbackFont, &chars, &glyphs, unitLen)
+            if !ok || glyphs[0] == 0 {
+                return false
+            }
+            offset += unitLen
+        }
+        return true
+        #else
+        return true
+        #endif
+    }
+}
 import CDirectRime
 
 /// Known schema identifiers supported by rime-lince-ios.
@@ -225,6 +278,9 @@ public enum DirectRimePresentation {
             effectiveMap = nil
         }
 
+        let visibleItems = orderedItems.filter { GlyphRenderability.isRenderable($0.text) }
+        let finalItems = visibleItems.isEmpty ? orderedItems : visibleItems
+
         let preeditText = snapshot.preedit
         let caret = max(0, min(snapshot.cursor, preeditText.utf8.count))
         let computedRanges: [NSRange]
@@ -241,7 +297,7 @@ public enum DirectRimePresentation {
             preeditText: preeditText,
             preeditCaretOffset: caret,
             correctedRanges: anyCorrection ? computedRanges : [],
-            candidates: orderedItems,
+            candidates: finalItems,
             isDoublePinyin: isDouble,
             isPredicting: snapshot.isPredicting,
             hasCorrection: anyCorrection,
