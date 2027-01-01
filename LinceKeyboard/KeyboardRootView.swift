@@ -44,20 +44,26 @@ struct KeyboardRootView: View {
     var body: some View {
         ZStack {
             HStack(spacing: 0) {
-                if viewModel.oneHandMode == .right {
+                if !viewModel.isPad && viewModel.oneHandMode == .right {
                     OneHandSideRail(viewModel: viewModel, palette: palette, isLeftSide: true)
                 }
 
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 4)
+                    if viewModel.showsCandidateBar {
+                        Color.clear.frame(height: 4)
 
-                    CandidateOrQuickPunctBarView(viewModel: viewModel, palette: palette)
-                        .frame(height: 46)
+                        CandidateOrQuickPunctBarView(viewModel: viewModel, palette: palette)
+                            .frame(height: 46)
+                    }
 
                     ZStack {
                         switch viewModel.panelMode {
                         case .letters:
-                            LettersKeyboardView(viewModel: viewModel, palette: palette)
+                            if viewModel.isPad {
+                                IPadFullKeyboardView(viewModel: viewModel, palette: palette)
+                            } else {
+                                LettersKeyboardView(viewModel: viewModel, palette: palette)
+                            }
                         case .numbersSymbols:
                             SymbolsKeyboardView(viewModel: viewModel, palette: palette)
                         case .emoji:
@@ -80,7 +86,7 @@ struct KeyboardRootView: View {
                 }
                 .frame(maxWidth: .infinity)
 
-                if viewModel.oneHandMode == .left {
+                if !viewModel.isPad && viewModel.oneHandMode == .left {
                     OneHandSideRail(viewModel: viewModel, palette: palette, isLeftSide: false)
                 }
             }
@@ -1553,7 +1559,458 @@ private struct UniformQWERTYTouchSurface: UIViewRepresentable {
     }
 }
 
-// MARK: - 26-Key QWERTY Layout
+// MARK: - iPad 5-Row Full-Size Desktop Keyboard Layout (Apple iPadOS Style)
+
+private struct IPadFullKeyboardView: View {
+    @ObservedObject var viewModel: KeyboardViewModel
+    let palette: KeyboardThemePalette
+
+    private struct DualKeySpec: Identifiable {
+        let id: String
+        let primary: String
+        let secondary: String
+    }
+
+    private var row1DualKeys: [DualKeySpec] {
+        let cn = !viewModel.isAsciiMode
+        return [
+            DualKeySpec(id: "grave", primary: cn ? "·" : "`", secondary: "~"),
+            DualKeySpec(id: "1", primary: "1", secondary: "!"),
+            DualKeySpec(id: "2", primary: "2", secondary: "@"),
+            DualKeySpec(id: "3", primary: "3", secondary: "#"),
+            DualKeySpec(id: "4", primary: "4", secondary: "$"),
+            DualKeySpec(id: "5", primary: "5", secondary: "%"),
+            DualKeySpec(id: "6", primary: "6", secondary: cn ? "……" : "^"),
+            DualKeySpec(id: "7", primary: "7", secondary: "&"),
+            DualKeySpec(id: "8", primary: "8", secondary: "*"),
+            DualKeySpec(id: "9", primary: "9", secondary: "("),
+            DualKeySpec(id: "0", primary: "0", secondary: ")"),
+            DualKeySpec(id: "minus", primary: "-", secondary: cn ? "——" : "_"),
+            DualKeySpec(id: "equal", primary: "=", secondary: "+"),
+        ]
+    }
+
+    private let row2Letters = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+    private let row3Letters = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
+    private let row4Letters = ["z", "x", "c", "v", "b", "n", "m"]
+
+    var body: some View {
+        let isUpper = viewModel.shiftState != .off
+        let cn = !viewModel.isAsciiMode
+        let showHints = cn && viewModel.showDoublePinyinHints
+
+        GeometryReader { geo in
+            let padH: CGFloat = 10
+            let padV: CGFloat = 8
+            let gapH: CGFloat = max(7, min(11, geo.size.width * 0.008))
+            let gapV: CGFloat = max(8, min(12, geo.size.height * 0.025))
+            let usableW = max(320, geo.size.width - padH * 2)
+            // Native Apple iPad proportions: Row 1 (number/symbol) is ~0.75x the height of Rows 2–5
+            let availH = max(240, geo.size.height - padV * 2 - gapV * 4)
+            let mainRowH = availH / 4.75
+            let numRowH = mainRowH * 0.75
+            let letterFontSize = max(23, min(30, mainRowH * 0.35))
+            let keyRadius: CGFloat = max(10, min(13, mainRowH * 0.16))
+
+            // Base unit width computed per row matching Apple's iPad key ratios
+            let unit1 = (usableW - gapH * 13) / 14.65
+            let unit2 = (usableW - gapH * 13) / 14.45
+            let unit3 = (usableW - gapH * 12) / 14.60
+            let unit4 = (usableW - gapH * 11) / 14.10
+
+            VStack(spacing: gapV) {
+                // Row 1: ·/~  1/! ... 0/)  -/——  =/+  Delete (compact ~0.75x height like native iPad)
+                HStack(spacing: gapH) {
+                    ForEach(row1DualKeys) { spec in
+                        IPadDualKey(
+                            primary: spec.primary,
+                            secondary: spec.secondary,
+                            isShifted: isUpper,
+                            isCompactRow: true,
+                            cornerRadius: keyRadius,
+                            rowHeight: numRowH,
+                            palette: palette
+                        ) { text in
+                            viewModel.insertPlainText(text, commitComposition: true)
+                        }
+                        .frame(width: unit1, height: numRowH)
+                    }
+
+                    IPadAlignedActionKey(
+                        icon: "delete.left",
+                        alignment: .trailing,
+                        isAccent: false,
+                        isRepeating: true,
+                        isCompactRow: true,
+                        cornerRadius: keyRadius,
+                        rowHeight: numRowH,
+                        palette: palette
+                    ) {
+                        viewModel.tapBackspace()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: numRowH)
+                }
+
+                // Row 2: Tab | q..p | 「/『 | 」/』 | 、/|
+                HStack(spacing: gapH) {
+                    IPadAlignedActionKey(
+                        icon: "arrow.right.to.line",
+                        alignment: .leading,
+                        isAccent: false,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.insertPlainText("\t", commitComposition: true)
+                    }
+                    .frame(width: unit2 * 1.45, height: mainRowH)
+
+                    ForEach(row2Letters, id: \.self) { lower in
+                        let hint = showHints ? DoublePinyinHints.hint(for: lower, schema: viewModel.activeSchemaId) : nil
+                        IPadLetterKey(
+                            display: isUpper ? lower.uppercased() : lower,
+                            hint: hint,
+                            fontSize: letterFontSize,
+                            cornerRadius: keyRadius,
+                            palette: palette
+                        ) {
+                            viewModel.tapLetter(lower)
+                        }
+                        .frame(width: unit2, height: mainRowH)
+                    }
+
+                    IPadDualKey(primary: cn ? "「" : "[", secondary: cn ? "『" : "{", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit2, height: mainRowH)
+
+                    IPadDualKey(primary: cn ? "」" : "]", secondary: cn ? "』" : "}", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit2, height: mainRowH)
+
+                    IPadDualKey(primary: cn ? "、" : "\\", secondary: "|", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: mainRowH)
+                }
+
+                // Row 3: abc/中 | a..l | ;/: | '/" | Return/Send
+                HStack(spacing: gapH) {
+                    IPadAlignedActionKey(
+                        title: viewModel.isAsciiMode ? "中" : "abc",
+                        alignment: .leading,
+                        isAccent: false,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.toggleAsciiMode()
+                    }
+                    .frame(width: unit3 * 1.65, height: mainRowH)
+
+                    ForEach(row3Letters, id: \.self) { lower in
+                        let hint = showHints ? DoublePinyinHints.hint(for: lower, schema: viewModel.activeSchemaId) : nil
+                        IPadLetterKey(
+                            display: isUpper ? lower.uppercased() : lower,
+                            hint: hint,
+                            fontSize: letterFontSize,
+                            cornerRadius: keyRadius,
+                            palette: palette
+                        ) {
+                            viewModel.tapLetter(lower)
+                        }
+                        .frame(width: unit3, height: mainRowH)
+                    }
+
+                    IPadDualKey(primary: cn ? "；" : ";", secondary: cn ? "：" : ":", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit3, height: mainRowH)
+
+                    IPadDualKey(primary: cn ? "’" : "'", secondary: cn ? "”" : "\"", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit3, height: mainRowH)
+
+                    IPadAlignedActionKey(
+                        title: viewModel.isSendReturnKey ? nil : viewModel.returnKeyTitle,
+                        icon: viewModel.isSendReturnKey ? "arrow.up" : nil,
+                        alignment: .trailing,
+                        isAccent: viewModel.presentation.snapshot.isComposing || viewModel.isSendReturnKey,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.tapReturn()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: mainRowH)
+                }
+
+                // Row 4: Shift | z..m | ，/《 | 。/》 | / / ? | Shift
+                HStack(spacing: gapH) {
+                    IPadAlignedActionKey(
+                        icon: viewModel.shiftState == .capsLock ? "capslock.fill" : (isUpper ? "shift.fill" : "shift"),
+                        alignment: .leading,
+                        isAccent: isUpper,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.tapShift()
+                    }
+                    .frame(width: unit4 * 2.05, height: mainRowH)
+
+                    ForEach(row4Letters, id: \.self) { lower in
+                        let hint = showHints ? DoublePinyinHints.hint(for: lower, schema: viewModel.activeSchemaId) : nil
+                        IPadLetterKey(
+                            display: isUpper ? lower.uppercased() : lower,
+                            hint: hint,
+                            fontSize: letterFontSize,
+                            cornerRadius: keyRadius,
+                            palette: palette
+                        ) {
+                            viewModel.tapLetter(lower)
+                        }
+                        .frame(width: unit4, height: mainRowH)
+                    }
+
+                    IPadDualKey(primary: cn ? "，" : ",", secondary: cn ? "《" : "<", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit4, height: mainRowH)
+
+                    IPadDualKey(primary: cn ? "。" : ".", secondary: cn ? "》" : ">", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit4, height: mainRowH)
+
+                    IPadDualKey(primary: "/", secondary: cn ? "？" : "?", isShifted: isUpper, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.insertPlainText($0, commitComposition: true)
+                    }
+                    .frame(width: unit4, height: mainRowH)
+
+                    IPadAlignedActionKey(
+                        icon: viewModel.shiftState == .capsLock ? "capslock.fill" : (isUpper ? "shift.fill" : "shift"),
+                        alignment: .trailing,
+                        isAccent: isUpper,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.tapShift()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: mainRowH)
+                }
+
+                // Row 5: Globe | .?123 | Emoji | Spacebar | 简/繁 | .?123 | Dismiss
+                HStack(spacing: gapH) {
+                    if viewModel.needsGlobeKey {
+                        IPadAlignedActionKey(icon: "globe", alignment: .leading, isAccent: false, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                            viewModel.advanceToNextInputMode()
+                        }
+                        .frame(width: unit1 * 1.35, height: mainRowH)
+                    }
+
+                    IPadAlignedActionKey(title: ".?123", alignment: .leading, isAccent: false, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.panelMode = .numbersSymbols
+                    }
+                    .frame(width: unit1 * 1.35, height: mainRowH)
+
+                    IPadAlignedActionKey(icon: "face.smiling", alignment: .leading, isAccent: false, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.panelMode = .emoji
+                    }
+                    .frame(width: unit1 * 1.20, height: mainRowH)
+
+                    SpacebarTrackpadKey(viewModel: viewModel, palette: palette)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: mainRowH + 8)
+                        .padding(.vertical, -4)
+
+                    IPadAlignedActionKey(
+                        title: viewModel.isTraditionalChinese ? "繁" : "简",
+                        alignment: .center,
+                        isAccent: viewModel.isTraditionalChinese,
+                        cornerRadius: keyRadius,
+                        rowHeight: mainRowH,
+                        palette: palette
+                    ) {
+                        viewModel.toggleTraditionalChinese()
+                    }
+                    .frame(width: unit1 * 1.05, height: mainRowH)
+
+                    IPadAlignedActionKey(title: ".?123", alignment: .trailing, isAccent: false, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.panelMode = .numbersSymbols
+                    }
+                    .frame(width: unit1 * 1.50, height: mainRowH)
+
+                    IPadAlignedActionKey(icon: "keyboard.chevron.compact.down", alignment: .trailing, isAccent: false, cornerRadius: keyRadius, rowHeight: mainRowH, palette: palette) {
+                        viewModel.dismissKeyboard()
+                    }
+                    .frame(width: unit1 * 1.50, height: mainRowH)
+                }
+            }
+            .padding(.horizontal, padH)
+            .padding(.vertical, padV)
+        }
+    }
+}
+
+/// iPad dual-label key supporting tap (primary) and Apple-style downward flick (upper secondary symbol).
+private struct IPadDualKey: View {
+    let primary: String
+    let secondary: String
+    let isShifted: Bool
+    var isCompactRow: Bool = false
+    var cornerRadius: CGFloat = 11
+    var rowHeight: CGFloat = 68
+    let palette: KeyboardThemePalette
+    let onEmit: (String) -> Void
+
+    @State private var isPressed = false
+    @State private var isFlicking = false
+
+    var body: some View {
+        let secSize = max(13, min(17, rowHeight * (isCompactRow ? 0.24 : 0.21)))
+        let priSize = max(18, min(23, rowHeight * (isCompactRow ? 0.34 : 0.28)))
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(isPressed ? palette.keyBackground.opacity(0.75) : palette.keyBackground)
+                .shadow(color: palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            VStack(spacing: isCompactRow ? 2 : 4) {
+                Text(secondary)
+                    .font(.system(size: isFlicking ? secSize + 3 : secSize, weight: isFlicking ? .semibold : .regular))
+                    .foregroundStyle(isFlicking ? palette.accent : palette.hintText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(primary)
+                    .font(.system(size: priSize, weight: .regular))
+                    .foregroundStyle(isFlicking ? palette.hintText : palette.keyText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .padding(.horizontal, 2)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    isPressed = true
+                    isFlicking = value.translation.height >= 14
+                }
+                .onEnded { value in
+                    let flick = value.translation.height >= 14
+                    isPressed = false
+                    isFlicking = false
+                    onEmit((flick || isShifted) ? secondary : primary)
+                }
+        )
+    }
+}
+
+private struct IPadLetterKey: View {
+    let display: String
+    let hint: String?
+    var fontSize: CGFloat = 26
+    var cornerRadius: CGFloat = 11
+    let palette: KeyboardThemePalette
+    let onTap: () -> Void
+
+    var body: some View {
+        InstantTouchKey(
+            title: display,
+            hint: hint,
+            fontSize: hint == nil ? fontSize : max(20, fontSize - 4),
+            fontWeight: .regular,
+            cornerRadius: cornerRadius,
+            capInsets: .zero,
+            backgroundColor: palette.keyBackground,
+            foregroundColor: palette.keyText,
+            hintColor: palette.hintText,
+            shadowColor: palette.keyShadow,
+            onTouchDown: onTap
+        )
+    }
+}
+
+private struct IPadAlignedActionKey: View {
+    var title: String? = nil
+    var icon: String? = nil
+    let alignment: HorizontalAlignment
+    let isAccent: Bool
+    var isRepeating: Bool = false
+    var isCompactRow: Bool = false
+    var cornerRadius: CGFloat = 11
+    var rowHeight: CGFloat = 68
+    let palette: KeyboardThemePalette
+    let onTap: () -> Void
+
+    @State private var isPressed = false
+    @State private var repeatTask: Task<Void, Never>?
+
+    var body: some View {
+        let iconSize = max(18, min(24, rowHeight * (isCompactRow ? 0.34 : 0.29)))
+        let textSize = max(16, min(20, rowHeight * 0.24))
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(isAccent ? palette.accent : palette.specialKeyBackground)
+                .overlay {
+                    if isPressed {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.white.opacity(0.22))
+                    }
+                }
+                .shadow(color: palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            HStack {
+                if alignment == .trailing || alignment == .center { Spacer(minLength: 0) }
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: iconSize, weight: .medium))
+                        .foregroundStyle(isAccent ? palette.accentText : palette.keyText)
+                } else if let title {
+                    Text(title)
+                        .font(.system(size: textSize, weight: .medium))
+                        .foregroundStyle(isAccent ? palette.accentText : palette.keyText)
+                }
+                if alignment == .leading || alignment == .center { Spacer(minLength: 0) }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, isCompactRow ? 6 : max(14, rowHeight * 0.26))
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !isPressed else { return }
+                    isPressed = true
+                    onTap()
+                    if isRepeating {
+                        repeatTask?.cancel()
+                        repeatTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            while !Task.isCancelled && isPressed {
+                                onTap()
+                                try? await Task.sleep(nanoseconds: 65_000_000)
+                            }
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    isPressed = false
+                    repeatTask?.cancel()
+                    repeatTask = nil
+                }
+        )
+    }
+}
+
+// MARK: - 26-Key QWERTY Layout (iPhone)
 
 private struct LettersKeyboardView: View {
     @ObservedObject var viewModel: KeyboardViewModel
@@ -1574,7 +2031,7 @@ private struct LettersKeyboardView: View {
                 shiftState: viewModel.shiftState,
                 isAsciiMode: viewModel.isAsciiMode,
                 showHints: showHints,
-                showNumberRow: viewModel.numberRowEnabled,
+                showNumberRow: viewModel.showsNumberRowInCurrentPanel,
                 swipeEnabled: viewModel.isSwipeEffectivelyEnabled,
                 schemaId: viewModel.activeSchemaId,
                 preeditTail: preeditTail,
@@ -1899,6 +2356,11 @@ private struct SymbolsKeyboardView: View {
             }
         }()
 
+        let topPad: CGFloat = 2.5
+        let bottomRowH: CGFloat = 54
+        let pillBarH: CGFloat = (page != .standard) ? 28 : 0
+        let symbolRowH = max(38, (viewModel.keysAreaHeight - topPad - bottomRowH - pillBarH) / 3)
+
         VStack(spacing: 0) {
             // Dynamic offline date/time quick pills when on code/more page
             if page != .standard {
@@ -1917,7 +2379,7 @@ private struct SymbolsKeyboardView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .frame(height: 28)
+                .frame(height: pillBarH)
             }
 
             // Row 1
@@ -1936,6 +2398,7 @@ private struct SymbolsKeyboardView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(height: symbolRowH)
 
             // Row 2
             HStack(spacing: 0) {
@@ -1953,6 +2416,7 @@ private struct SymbolsKeyboardView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(height: symbolRowH)
 
             // Row 3: cycle (#+= / 代码 / 123) | 6 punctuation keys | Delete
             HStack(spacing: 0) {
@@ -1988,6 +2452,7 @@ private struct SymbolsKeyboardView: View {
                     viewModel.tapBackspace()
                 }
             }
+            .frame(height: symbolRowH)
 
             // Row 4: 拼音 | Emoji | Spacebar | Return/Send
             HStack(spacing: 0) {

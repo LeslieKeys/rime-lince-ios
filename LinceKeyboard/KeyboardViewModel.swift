@@ -55,18 +55,37 @@ final class KeyboardViewModel: ObservableObject {
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
     @Published var isDeployed: Bool = false
-    @Published var isEngineLoading: Bool = false
+    @Published var isEngineLoading: Bool = false {
+        didSet {
+            if isPad && oldValue != isEngineLoading {
+                onHeightChanged?(totalKeyboardHeight)
+            }
+        }
+    }
     @Published var presentation: RimePresentation = .empty
-    @Published var panelMode: KeyboardPanelMode = .letters
+    @Published var panelMode: KeyboardPanelMode = .letters {
+        didSet {
+            if oldValue != panelMode {
+                onHeightChanged?(totalKeyboardHeight)
+            }
+        }
+    }
     @Published var shiftState: ShiftState = .off
     @Published var isAsciiMode: Bool = false
     @Published var isTraditionalChinese: Bool = false
     @Published var returnKeyTitle: String = "换行"
     @Published var isSendReturnKey: Bool = false
-    @Published var isExpandedCandidates: Bool = false
+    @Published var isExpandedCandidates: Bool = false {
+        didSet {
+            if oldValue != isExpandedCandidates {
+                onHeightChanged?(totalKeyboardHeight)
+            }
+        }
+    }
     @Published var expandedCandidates: [ExpandedCandidateItem] = []
     @Published var isTrackpadMode: Bool = false
     @Published var isSwipingActive: Bool = false
+    @Published var containerWidth: CGFloat = 0
     @Published var activeSchemaId: String
     @Published var themeId: LinceThemeId
     @Published var showDoublePinyinHints: Bool
@@ -75,7 +94,13 @@ final class KeyboardViewModel: ObservableObject {
     @Published var keyboardHeightPreset: KeyboardHeightPreset
     @Published var oneHandMode: OneHandMode
     @Published var isManualPrivacyMode: Bool = false
-    @Published var transientToast: String?
+    @Published var transientToast: String? {
+        didSet {
+            if isPad && (oldValue == nil) != (transientToast == nil) {
+                onHeightChanged?(totalKeyboardHeight)
+            }
+        }
+    }
     @Published var needsGlobeKey: Bool = true
     @Published var hasFullAccess: Bool = false
 
@@ -87,16 +112,51 @@ final class KeyboardViewModel: ObservableObject {
         swipeTypingEnabled && !isAsciiMode && activeSchemaId == LinceSchemaId.fullPinyin.rawValue
     }
 
+    var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Number row only appears on the iPhone 26-key QWERTY panel (iPad full 5-row keyboard
+    /// already has its own dedicated top number/symbol row).
+    var showsNumberRowInCurrentPanel: Bool {
+        !isPad && numberRowEnabled && panelMode == .letters
+    }
+
     var keysAreaHeight: CGFloat {
-        let padBonus: CGFloat = (UIDevice.current.userInterfaceIdiom == .pad) ? 34 : 0
-        let base = keyboardHeightPreset.keysHeight + (numberRowEnabled ? 38 : 0)
-        // Guarantee comfortable row height even when Compact + Number Row are combined
-        let safeMin: CGFloat = numberRowEnabled ? 236 : 194
-        return max(base, safeMin) + padBonus
+        if isPad {
+            // Scale proportionally to actual rendered keyboard width so 10.9"/11"/13" iPads
+            // match Apple's official full-size iPad keyboard aspect ratio (~0.335 * width).
+            let effectiveWidth: CGFloat = containerWidth > 100
+                ? containerWidth
+                : max(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
+            if panelMode == .letters {
+                return min(468, max(340, round(effectiveWidth * 0.335)))
+            }
+            return min(420, max(310, round(effectiveWidth * 0.305)))
+        }
+        let addNumberRow = showsNumberRowInCurrentPanel
+        let base = keyboardHeightPreset.keysHeight + (addNumberRow ? 38 : 0)
+        // Guarantee comfortable row height even when Compact + Number Row are combined on QWERTY
+        let safeMin: CGFloat = addNumberRow ? 236 : 194
+        return max(base, safeMin)
+    }
+
+    /// On iPad 5-row keyboard, hide our redundant idle quick-punctuation bar so iPadOS's
+    /// Shortcut Bar sits directly flush above Row 1. Reveal immediately when candidates/toast appear.
+    var showsCandidateBar: Bool {
+        if !isPad {
+            return true
+        }
+        return !presentation.candidates.isEmpty || isEngineLoading || transientToast != nil || isExpandedCandidates
+    }
+
+    var candidateBarHeight: CGFloat {
+        showsCandidateBar ? 46 : 0
     }
 
     var totalKeyboardHeight: CGFloat {
-        4 + 46 + keysAreaHeight
+        let topPad: CGFloat = showsCandidateBar ? 4 : 0
+        return topPad + candidateBarHeight + keysAreaHeight
     }
 
     init(store: AppGroupStore = AppGroupStore()) {
@@ -978,6 +1038,12 @@ final class KeyboardViewModel: ObservableObject {
         }
     }
 
+    func updateContainerWidth(_ width: CGFloat) {
+        guard abs(containerWidth - width) > 1.0 else { return }
+        containerWidth = width
+        onHeightChanged?(totalKeyboardHeight)
+    }
+
     func setSwipingActive(_ active: Bool) {
         if isSwipingActive != active {
             isSwipingActive = active
@@ -1113,6 +1179,9 @@ final class KeyboardViewModel: ObservableObject {
         self.isAsciiMode = pres.snapshot.ascii
         if !pres.snapshot.schema.isEmpty {
             self.activeSchemaId = pres.snapshot.schema
+        }
+        if isPad {
+            onHeightChanged?(totalKeyboardHeight)
         }
     }
 

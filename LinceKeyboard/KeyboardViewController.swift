@@ -14,7 +14,7 @@ final class KeyboardViewController: UIInputViewController {
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
 
-        // Dynamically anchor UIInputViewController height to match preset + optional number row
+        // Dynamically anchor UIInputViewController height to match iPhone/iPad layout
         let initialHeight = viewModel.totalKeyboardHeight
         let height = view.heightAnchor.constraint(equalToConstant: initialHeight)
         height.priority = UILayoutPriority(999)
@@ -55,6 +55,25 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         viewModel.attach(to: self)
         heightConstraint?.constant = viewModel.totalKeyboardHeight
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        if w > 0 {
+            viewModel.updateContainerWidth(w)
+        }
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.viewModel.updateContainerWidth(self.view.bounds.width)
+            self.heightConstraint?.constant = self.viewModel.totalKeyboardHeight
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
